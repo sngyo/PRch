@@ -62,7 +62,7 @@ public struct GitHubService: ReviewService {
         if scope.isEmptySelection {
             return ReviewSnapshot(login: login, pullRequests: [], avatarURL: avatarURL)
         }
-        // Runs beside the searches, so an hourly environment listing does not delay the PRs.
+        // Runs beside the searches; environment listings are built in the background.
         async let approvals = deploymentCheck(scope: scope, login: login)
         let base = "is:pr is:open archived:false org:\(scope.organization) sort:updated-desc"
         async let requested = search("\(base) user-review-requested:\(login)")
@@ -149,7 +149,10 @@ public struct GitHubService: ReviewService {
         }
     }
 
-    func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String]) async throws -> T {
+    /// `allowingNotFound` accepts data whose only errors are NOT_FOUND: lookups by name or ID
+    /// then return null for the missing items instead of failing as a whole.
+    func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String],
+                                          allowingNotFound: Bool = false) async throws -> T {
         let bytes = try await transport.request(query: query, variables: variables)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -158,6 +161,7 @@ public struct GitHubService: ReviewService {
         catch { throw ReviewError.invalidResponse }
         if let errors = envelope.errors, !errors.isEmpty {
             if errors.contains(where: { $0.type == "RATE_LIMITED" }) { throw ReviewError.rateLimited }
+            if allowingNotFound, errors.allSatisfy({ $0.type == "NOT_FOUND" }), let data = envelope.data { return data }
             if errors.contains(where: { $0.type == "NOT_FOUND" }) { throw ReviewError.organizationUnavailable }
             throw ReviewError.api
         }

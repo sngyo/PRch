@@ -7,44 +7,88 @@ struct ProtectedRepository: Equatable, Sendable {
 }
 
 /// Per account and organization: the repositories with a reviewer-protected environment,
-/// and when the last approval check failed.
+/// and when the listing or the approval check last failed.
 actor DeploymentCheckState {
     /// Environment settings change rarely, so a listing is reused for an hour.
     static let listingMaxAge: TimeInterval = 3_600
-    /// A failing check is not retried on every refresh, because a retry may page through
-    /// every repository's environments again.
+    /// Failures are not retried on every refresh, because a retry may page through every
+    /// repository's environments again.
     static let retryDelay: TimeInterval = 900
+
+    enum Listing: Equatable, Sendable {
+        case ready([ProtectedRepository])
+        /// The first listing is still being built.
+        case building
+        case failed
+    }
+
     private var listings: [String: (fetchedAt: Date, repositories: [ProtectedRepository])] = [:]
-    private var failures: [String: Date] = [:]
+    private var listingFailures: [String: Date] = [:]
+    private var checkFailures: [String: Date] = [:]
+    private var builds: [String: Task<Void, Never>] = [:]
 
     static func key(login: String, organization: String) -> String {
         "\(login.lowercased())@\(organization.lowercased())"
     }
 
-    func repositories(_ key: String, now: Date) -> [ProtectedRepository]? {
-        guard let listing = listings[key], listing.fetchedAt <= now,
-              now.timeIntervalSince(listing.fetchedAt) < Self.listingMaxAge else { return nil }
-        return listing.repositories
+    /// The listing to check with. A missing or hour-old listing is rebuilt in the background,
+    /// so a large organization never holds back the pull request lists. Until a rebuild
+    /// finishes, the previous listing is used.
+    func listing(_ key: String, now: Date, clock: @escaping @Sendable () -> Date,
+                 build: @escaping @Sendable () async throws -> [ProtectedRepository]) -> Listing {
+        let current = listings[key]
+        let isDue = current.map { !Self.isRecent($0.fetchedAt, now: now, within: Self.listingMaxAge) } ?? true
+        let recentlyFailed = listingFailures[key].map { Self.isRecent($0, now: now, within: Self.retryDelay) } ?? false
+        if isDue, !recentlyFailed, builds[key] == nil {
+            // Not tied to the refresh: a cancelled refresh does not discard the work.
+            builds[key] = Task {
+                do {
+                    let repositories = try await build()
+                    self.finishBuild(key, repositories: repositories, at: clock())
+                } catch {
+                    self.finishBuild(key, repositories: nil, at: clock())
+                }
+            }
+        }
+        if let current { return .ready(current.repositories) }
+        return recentlyFailed ? .failed : .building
     }
 
-    func store(_ repositories: [ProtectedRepository], key: String, at date: Date) {
-        listings[key] = (date, repositories)
+    private func finishBuild(_ key: String, repositories: [ProtectedRepository]?, at date: Date) {
+        builds[key] = nil
+        if let repositories {
+            listings[key] = (date, repositories)
+            listingFailures[key] = nil
+        } else {
+            listingFailures[key] = date
+        }
     }
 
-    func forgetRepositories(_ key: String) { listings[key] = nil }
+    /// A repository was renamed or deleted: rebuild the listing, still using it meanwhile.
+    func expireListing(_ key: String) {
+        listings[key]?.fetchedAt = .distantPast
+    }
 
     func isBackingOff(_ key: String, now: Date) -> Bool {
-        guard let failedAt = failures[key] else { return false }
-        return failedAt <= now && now.timeIntervalSince(failedAt) < Self.retryDelay
+        checkFailures[key].map { Self.isRecent($0, now: now, within: Self.retryDelay) } ?? false
     }
 
-    func failed(_ key: String, at date: Date) { failures[key] = date }
-    func succeeded(_ key: String) { failures[key] = nil }
+    func checkFailed(_ key: String, at date: Date) { checkFailures[key] = date }
+    func checkSucceeded(_ key: String) { checkFailures[key] = nil }
+
+    /// Waits for background listings; tests use it to observe a finished build.
+    func waitForBuilds() async {
+        for build in Array(builds.values) { await build.value }
+    }
+
+    private static func isRecent(_ date: Date, now: Date, within interval: TimeInterval) -> Bool {
+        date <= now && now.timeIntervalSince(date) < interval
+    }
 }
 
 extension GitHubService {
     static let repositoriesPerQuery = 20
-    static let deploymentsPerQuery = 20
+    static let deploymentsPerQuery = 10
     /// The GitHub Actions app on github.com. Its check suites are workflow runs.
     static let actionsAppID = 15368
 
@@ -59,32 +103,39 @@ extension GitHubService {
     /// checked, and only waiting deployments are followed to their workflow runs.
     func pendingDeployments(scope: RepositoryScope, login: String) async throws -> [PendingDeployment] {
         let key = DeploymentCheckState.key(login: login, organization: scope.organization)
-        let now = clock()
-        if await deploymentState.isBackingOff(key, now: now) { throw ReviewError.deploymentsUnavailable }
+        if await deploymentState.isBackingOff(key, now: clock()) { throw ReviewError.deploymentsUnavailable }
+        let organization = scope.organization
+        let listing = await deploymentState.listing(key, now: clock(), clock: clock) { [self] in
+            try await listProtectedRepositories(organization: organization)
+        }
+        let repositories: [ProtectedRepository]
+        switch listing {
+        case .ready(let listed): repositories = listed
+        // Approvals appear from the next refresh, once the first listing is ready.
+        case .building: return []
+        case .failed: throw ReviewError.deploymentsUnavailable
+        }
         do {
-            let result = try await findPendingDeployments(scope: scope, key: key, now: now)
-            await deploymentState.succeeded(key)
+            let result = try await check(scope: scope, key: key, repositories: repositories)
+            await deploymentState.checkSucceeded(key)
             return result
         } catch {
-            if !Task.isCancelled { await deploymentState.failed(key, at: now) }
+            if !Task.isCancelled, !(error is CancellationError) { await deploymentState.checkFailed(key, at: clock()) }
             throw error
         }
     }
 
-    private func findPendingDeployments(scope: RepositoryScope, key: String, now: Date) async throws -> [PendingDeployment] {
-        let candidates = try await protectedRepositories(organization: scope.organization, key: key, now: now)
-            .filter { scope.contains(owner: scope.organization, name: $0.name) }
+    private func check(scope: RepositoryScope, key: String, repositories: [ProtectedRepository]) async throws -> [PendingDeployment] {
+        let candidates = repositories.filter { scope.contains(owner: scope.organization, name: $0.name) }
         var waiting = Set<String>()
-        do {
-            for chunk in candidates.chunked(into: Self.repositoriesPerQuery) {
-                try Task.checkCancellation()
-                waiting.formUnion(try await waitingDeploymentIDs(owner: scope.organization, repositories: chunk))
-            }
-        } catch {
-            // A renamed or deleted repository keeps failing here until the listing is rebuilt.
-            await deploymentState.forgetRepositories(key)
-            throw error
+        var missingRepository = false
+        for chunk in candidates.chunked(into: Self.repositoriesPerQuery) {
+            try Task.checkCancellation()
+            let found = try await waitingDeploymentIDs(owner: scope.organization, repositories: chunk)
+            waiting.formUnion(found.ids)
+            missingRepository = missingRepository || found.missingRepository
         }
+        if missingRepository { await deploymentState.expireListing(key) }
         var result: [String: PendingDeployment] = [:]
         for chunk in waiting.sorted().chunked(into: Self.deploymentsPerQuery) {
             try Task.checkCancellation()
@@ -98,8 +149,7 @@ extension GitHubService {
         }
     }
 
-    func protectedRepositories(organization: String, key: String, now: Date) async throws -> [ProtectedRepository] {
-        if let cached = await deploymentState.repositories(key, now: now) { return cached }
+    func listProtectedRepositories(organization: String) async throws -> [ProtectedRepository] {
         var variables = ["organization": organization]
         var result: [ProtectedRepository] = []
         var cursors = Set<String>()
@@ -121,7 +171,6 @@ extension GitHubService {
             }
             variables["cursor"] = cursor
         }
-        await deploymentState.store(result, key: key, at: now)
         return result
     }
 
@@ -144,8 +193,9 @@ extension GitHubService {
         return environments
     }
 
-    /// Names travel as variables, never inside the query text.
-    private func waitingDeploymentIDs(owner: String, repositories: [ProtectedRepository]) async throws -> [String] {
+    /// Names travel as variables, never inside the query text. A renamed or deleted repository
+    /// comes back as null and is skipped, so the others are still checked.
+    private func waitingDeploymentIDs(owner: String, repositories: [ProtectedRepository]) async throws -> (ids: [String], missingRepository: Bool) {
         var variables = ["owner": owner]
         var declarations = ["$owner: String!"]
         var fields: [String] = []
@@ -161,11 +211,13 @@ extension GitHubService {
             fields.append("r\(index): repository(owner: $owner, name: $n\(index)) { deployments(first: 50, environments: [\(references.joined(separator: ", "))], orderBy: {field: CREATED_AT, direction: DESC}) { nodes { id state } } }")
         }
         let query = "query WaitingDeployments(\(declarations.joined(separator: ", "))) {\n\(fields.joined(separator: "\n"))\n}"
-        let response: [String: WaitingRepository?] = try await execute(query, variables)
-        return response.values.compactMap { $0 }.flatMap(\.deployments.values)
-            .filter { $0.state == "WAITING" }.map(\.id)
+        let response: [String: WaitingRepository?] = try await execute(query, variables, allowingNotFound: true)
+        let found = response.values.compactMap { $0 }
+        let ids = found.flatMap(\.deployments.values).filter { $0.state == "WAITING" }.map(\.id)
+        return (ids, found.count < repositories.count)
     }
 
+    /// A deployment that disappeared after the previous step comes back as null and is skipped.
     private func approvals(deploymentIDs: [String]) async throws -> [PendingDeployment] {
         var variables: [String: String] = [:]
         var declarations: [String] = []
@@ -179,7 +231,7 @@ extension GitHubService {
           nodes(ids: [\(references)]) { \(Self.approvalFields) }
         }
         """
-        let response: ApprovalsResponse = try await execute(query, variables)
+        let response: ApprovalsResponse = try await execute(query, variables, allowingNotFound: true)
         var result: [PendingDeployment] = []
         for case let deployment? in response.nodes {
             guard let environment = deployment.environment, let createdAt = deployment.createdAt,
@@ -276,7 +328,7 @@ extension GitHubService {
       repository { name isPrivate owner { login } }
       commit { checkSuites(last: 100, filterBy: {appId: \(actionsAppID)}) { nodes { workflowRun {
         databaseId runNumber displayTitle url workflow { name }
-        pendingDeploymentRequests(first: 10) { nodes { currentUserCanApprove environment { name } } }
+        pendingDeploymentRequests(first: 100) { nodes { currentUserCanApprove environment { name } } }
       } } } }
     }
     """

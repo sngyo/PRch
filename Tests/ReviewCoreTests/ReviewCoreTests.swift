@@ -384,8 +384,9 @@ func allChangesRequestersMustBeAskedToReviewAgain(allRequested: Bool) throws {
 private func environment(_ name: String, _ rules: [String]) -> [String: Any] {
     ["name": name, "protectionRules": ["nodes": rules.map { ["type": $0] }]]
 }
-private func environmentsData(_ repositories: [[String: Any]]) throws -> Data {
-    try data(["data": ["organization": ["repositories": ["nodes": repositories, "pageInfo": end]]]])
+private func environmentsData(_ repositories: [[String: Any]], next: String? = nil) throws -> Data {
+    try data(["data": ["organization": ["repositories": ["nodes": repositories,
+                                                         "pageInfo": next.map { ["hasNextPage": true, "endCursor": $0] } ?? end]]]])
 }
 private func protectedRepository(_ name: String, _ environments: [(String, [String])],
                                  moreEnvironments: Bool = false, archived: Bool = false) -> [String: Any] {
@@ -393,10 +394,19 @@ private func protectedRepository(_ name: String, _ environments: [(String, [Stri
      "environments": ["nodes": environments.map { environment($0.0, $0.1) },
                       "pageInfo": moreEnvironments ? ["hasNextPage": true, "endCursor": "more-environments"] : end]]
 }
-private func waitingData(_ repositories: [String: [(String, String)]]) throws -> Data {
-    try data(["data": repositories.mapValues { deployments in
-        ["deployments": ["nodes": deployments.map { ["id": $0.0, "state": $0.1] }]]
-    }])
+private func moreEnvironmentsData(_ environments: [(String, [String])], next: String? = nil) throws -> Data {
+    try data(["data": ["repository": ["environments": [
+        "nodes": environments.map { environment($0.0, $0.1) },
+        "pageInfo": next.map { ["hasNextPage": true, "endCursor": $0] } ?? end]]]])
+}
+/// `nil` stands for a repository GitHub no longer finds; it adds a NOT_FOUND error.
+private func waitingData(_ repositories: [String: [(String, String)]?]) throws -> Data {
+    var body: [String: Any] = ["data": repositories.mapValues { deployments -> Any in
+        guard let deployments else { return NSNull() }
+        return ["deployments": ["nodes": deployments.map { ["id": $0.0, "state": $0.1] }]]
+    }]
+    if repositories.values.contains(where: { $0 == nil }) { body["errors"] = [["type": "NOT_FOUND"]] }
+    return try data(body)
 }
 /// A waiting deployment to `environment` whose run has pending requests for `requests`.
 private func approval(environment: String, repo: String = "app", owner: String = "example-org", runID: Int = 501,
@@ -412,13 +422,22 @@ private func approval(environment: String, repo: String = "app", owner: String =
             "repository": ["name": repo, "isPrivate": true, "owner": ["login": owner]],
             "commit": ["checkSuites": ["nodes": [["workflowRun": NSNull()], ["workflowRun": run]]]]]
 }
-private func approvalsData(_ nodes: [Any]) throws -> Data { try data(["data": ["nodes": nodes]]) }
+private func approvalsData(_ nodes: [Any], notFound: Bool = false) throws -> Data {
+    try data(["data": ["nodes": nodes]].merging(notFound ? ["errors": [["type": "NOT_FOUND"]]] : [:]) { a, _ in a })
+}
 
 private final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var date = Date(timeIntervalSince1970: 1_800_000_000)
     func now() -> Date { lock.lock(); defer { lock.unlock() }; return date }
     func advance(_ seconds: TimeInterval) { lock.lock(); defer { lock.unlock() }; date += seconds }
+}
+
+/// The first refresh starts the environment listing in the background; return the next one.
+private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScope) async throws -> (first: ReviewSnapshot, next: ReviewSnapshot) {
+    let first = try await service.fetch(scopes: [scope])
+    await service.deploymentState.waitForBuilds()
+    return (first, try await service.fetch(scopes: [scope]))
 }
 
 @Test func pendingDeploymentsListOnlyRunsTheViewerCanApprove() async throws {
@@ -429,12 +448,12 @@ private final class TestClock: @unchecked Sendable {
         protectedRepository("old", [("production", ["REQUIRED_REVIEWERS"])], archived: true),
         protectedRepository("legacy", [("production", ["REQUIRED_REVIEWERS"])])
     ])
-    let moreEnvironments = try data(["data": ["repository": ["environments": [
-        "nodes": [environment("preview-2", []), environment("web-production", ["REQUIRED_REVIEWERS"])], "pageInfo": end]]]])
+    let moreEnvironments = try moreEnvironmentsData([("preview-2", []), ("web-production", ["REQUIRED_REVIEWERS"])])
     let waiting = try waitingData(["r0": [("DEP_APP", "WAITING"), ("DEP_QA", "WAITING"), ("DEP_DONE", "ACTIVE")],
                                    "r1": [("DEP_WEB", "WAITING")]])
     let approvals = try approvalsData([
         approval(environment: "production"),
+        // A deployment that disappeared after it was seen waiting.
         NSNull(),
         // Run 503 waits on two environments; this deployment stands for qa only.
         approval(environment: "qa", runID: 503, requests: [("production", true), ("qa", true)], title: nil),
@@ -442,7 +461,7 @@ private final class TestClock: @unchecked Sendable {
         approval(environment: "production", owner: "personal-user", runID: 504),
         ["environment": "production", "createdAt": "2026-01-03T00:00:00Z",
          "repository": ["name": "app", "isPrivate": true, "owner": ["login": "example-org"]], "commit": ["checkSuites": NSNull()]]
-    ])
+    ], notFound: true)
     let empty = try searchData([])
     let transport = MockTransport { query, _ in
         if query.contains("query Identity") { return identity }
@@ -452,9 +471,10 @@ private final class TestClock: @unchecked Sendable {
         if query.contains("query DeploymentApprovals") { return approvals }
         return empty
     }
-    let result = try await GitHubService(transport: transport).fetch(scopes: [
-        RepositoryScope(organization: "example-org", mode: .selected, excludedRepositories: ["legacy"], includeUnspecifiedRepositories: true)
-    ])
+    let (first, result) = try await fetchAfterListing(GitHubService(transport: transport), RepositoryScope(
+        organization: "example-org", mode: .selected, excludedRepositories: ["legacy"], includeUnspecifiedRepositories: true))
+    // The listing must not hold back the first refresh, and building it is not a failure.
+    #expect(first.deployments.isEmpty && first.warnings.isEmpty)
     #expect(result.warnings.isEmpty)
     #expect(result.deployments.map(\.id) == ["example-org/app#501:production", "example-org/app#503:qa"])
     let deployment = try #require(result.deployments.first)
@@ -477,7 +497,7 @@ private final class TestClock: @unchecked Sendable {
     #expect(lookup.query.contains("filterBy: {appId: 15368}"))
 }
 
-@Test func protectedEnvironmentListIsReusedForAnHour() async throws {
+@Test func protectedEnvironmentListIsReusedForAnHourAndRebuiltInTheBackground() async throws {
     let environments = try environmentsData([protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
     let waiting = try waitingData(["r0": []])
     let empty = try searchData([])
@@ -490,19 +510,55 @@ private final class TestClock: @unchecked Sendable {
     let clock = TestClock()
     let service = GitHubService(transport: transport, clock: { clock.now() })
     let scope = RepositoryScope(organization: "example-org")
-    _ = try await service.fetch(scope: scope)
+    _ = try await fetchAfterListing(service, scope)
     clock.advance(3_599)
     _ = try await service.fetch(scope: scope)
     #expect(await transport.count("ProtectedEnvironments") == 1)
     #expect(await transport.count("WaitingDeployments") == 2)
     // Nothing is waiting, so no run is looked up.
     #expect(await transport.count("DeploymentApprovals") == 0)
+    // An hour-old listing is still used while a new one is built.
     clock.advance(1)
     _ = try await service.fetch(scope: scope)
+    #expect(await transport.count("WaitingDeployments") == 3)
+    await service.deploymentState.waitForBuilds()
     #expect(await transport.count("ProtectedEnvironments") == 2)
 }
 
-@Test func failedCheckWarnsKeepsPullRequestsAndPausesBeforeListingAgain() async throws {
+@Test func listingPagesThroughRepositoriesAndRejectsRepeatedCursors() async throws {
+    let firstPage = try environmentsData([protectedRepository("app-a", [("production", ["REQUIRED_REVIEWERS"])])], next: "repos-2")
+    let secondPage = try environmentsData([protectedRepository("app-b", [("preview", [])], moreEnvironments: true)])
+    let environmentsPage2 = try moreEnvironmentsData([("preview-2", [])], next: "environments-3")
+    let environmentsPage3 = try moreEnvironmentsData([("production", ["REQUIRED_REVIEWERS"])])
+    let empty = try searchData([])
+    let transport = MockTransport { query, variables in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return variables["cursor"] == nil ? firstPage : secondPage }
+        if query.contains("query MoreEnvironments") { return variables["cursor"] == "more-environments" ? environmentsPage2 : environmentsPage3 }
+        if query.contains("query WaitingDeployments") { return try waitingData(["r0": [], "r1": []]) }
+        return empty
+    }
+    _ = try await fetchAfterListing(GitHubService(transport: transport), RepositoryScope(organization: "example-org"))
+    #expect(await transport.calls("ProtectedEnvironments").map { $0.variables["cursor"] } == [nil, "repos-2"])
+    #expect(await transport.calls("MoreEnvironments").map { $0.variables["cursor"] } == ["more-environments", "environments-3"])
+    let check = try #require(await transport.calls("WaitingDeployments").first)
+    #expect(check.variables["n0"] == "app-a" && check.variables["n1"] == "app-b" && check.variables["e1_0"] == "production")
+
+    // A page that points back at its own cursor would loop forever: the listing fails instead.
+    let looping = try moreEnvironmentsData([("preview-2", [])], next: "more-environments")
+    let failing = MockTransport { query, _ in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return secondPage }
+        if query.contains("query MoreEnvironments") { return looping }
+        return empty
+    }
+    let (first, next) = try await fetchAfterListing(GitHubService(transport: failing), RepositoryScope(organization: "example-org"))
+    #expect(first.warnings.isEmpty)
+    #expect(next.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "example-org")])
+    #expect(await failing.count("WaitingDeployments") == 0)
+}
+
+@Test func failedCheckWarnsKeepsPullRequestsAndPauses() async throws {
     let environments = try environmentsData([protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
     let page = try searchData([fixture(requested: ["you"])])
     let empty = try searchData([])
@@ -514,20 +570,45 @@ private final class TestClock: @unchecked Sendable {
     }
     let clock = TestClock()
     let service = GitHubService(transport: transport, clock: { clock.now() })
-    let result = try await service.fetch(scopes: [RepositoryScope(organization: "example-org")])
+    let scope = RepositoryScope(organization: "example-org")
+    let (_, result) = try await fetchAfterListing(service, scope)
     #expect(result.pullRequests.map(\.id) == ["PR_1"])
     #expect(result.deployments.isEmpty)
     #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "example-org")])
     // Retrying on every refresh could page through every environment again: wait first.
     clock.advance(DeploymentCheckState.retryDelay - 1)
-    let paused = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
+    let paused = try await service.fetch(scope: scope)
     #expect(paused.warnings == [ReviewWarning(reason: .deploymentsUnavailable)])
     #expect(await transport.count("WaitingDeployments") == 1)
-    // The repositories may have been renamed, so the listing is rebuilt after the pause.
     clock.advance(1)
-    _ = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
-    #expect(await transport.count("ProtectedEnvironments") == 2)
+    _ = try await service.fetch(scope: scope)
     #expect(await transport.count("WaitingDeployments") == 2)
+    // An API error is not a sign of renamed repositories, so the listing is kept.
+    #expect(await transport.count("ProtectedEnvironments") == 1)
+}
+
+@Test func missingRepositoryIsSkippedAndTheListingRebuilt() async throws {
+    let environments = try environmentsData([protectedRepository("gone", [("production", ["REQUIRED_REVIEWERS"])]),
+                                             protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
+    let waiting = try waitingData(["r0": nil, "r1": [("DEP_APP", "WAITING")]])
+    let approvals = try approvalsData([approval(environment: "production")])
+    let empty = try searchData([])
+    let transport = MockTransport { query, _ in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return environments }
+        if query.contains("query WaitingDeployments") { return waiting }
+        if query.contains("query DeploymentApprovals") { return approvals }
+        return empty
+    }
+    let service = GitHubService(transport: transport)
+    let (_, result) = try await fetchAfterListing(service, RepositoryScope(organization: "example-org"))
+    #expect(result.warnings.isEmpty)
+    #expect(result.deployments.map(\.repository) == ["app"])
+    // The next refresh still checks with the old listing while a new one is built.
+    let next = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
+    #expect(next.deployments.map(\.repository) == ["app"])
+    await service.deploymentState.waitForBuilds()
+    #expect(await transport.count("ProtectedEnvironments") == 2)
 }
 
 @Test func failedRunLookupKeepsTheEnvironmentListing() async throws {
@@ -538,13 +619,13 @@ private final class TestClock: @unchecked Sendable {
         if query.contains("query Identity") { return identity }
         if query.contains("query ProtectedEnvironments") { return environments }
         if query.contains("query WaitingDeployments") { return waiting }
-        if query.contains("query DeploymentApprovals") { return Data(#"{"data":{"nodes":[{"environment":1}]}}"#.utf8) }
+        if query.contains("query DeploymentApprovals") { throw ReviewError.api }
         return empty
     }
     let clock = TestClock()
     let service = GitHubService(transport: transport, clock: { clock.now() })
-    let result = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
-    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable)])
+    let (_, result) = try await fetchAfterListing(service, RepositoryScope(organization: "example-org"))
+    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "example-org")])
     clock.advance(DeploymentCheckState.retryDelay)
     _ = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
     #expect(await transport.count("ProtectedEnvironments") == 1)
@@ -563,9 +644,9 @@ private final class TestClock: @unchecked Sendable {
         if query.contains("query DeploymentApprovals") { return approvals }
         return empty
     })
-    let result = try await service.fetch(scope: RepositoryScope(organization: "example-org"))
+    let (_, result) = try await fetchAfterListing(service, RepositoryScope(organization: "example-org"))
     #expect(result.deployments.isEmpty)
-    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable)])
+    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "example-org")])
 }
 
 @Test func repositoriesWithoutProtectedEnvironmentsAreNotChecked() async throws {
@@ -577,7 +658,7 @@ private final class TestClock: @unchecked Sendable {
         if query.contains("query ProtectedEnvironments") { return environments }
         return empty
     }
-    let result = try await GitHubService(transport: transport).fetch(scope: RepositoryScope(organization: "example-org"))
+    let (_, result) = try await fetchAfterListing(GitHubService(transport: transport), RepositoryScope(organization: "example-org"))
     #expect(result.deployments.isEmpty && result.warnings.isEmpty)
     #expect(await transport.count("WaitingDeployments") == 0)
 }
@@ -585,7 +666,7 @@ private final class TestClock: @unchecked Sendable {
 @Test func manyRepositoriesAndWaitingDeploymentsAreCheckedInBatches() async throws {
     let names = (1...21).map { "app-\($0)" }
     let environments = try environmentsData(names.map { protectedRepository($0, [("production", ["REQUIRED_REVIEWERS"])]) })
-    let waiting = try waitingData(["r0": (1...21).map { (String(format: "DEP_%02d", $0), "WAITING") }])
+    let waiting = try waitingData(["r0": (1...11).map { (String(format: "DEP_%02d", $0), "WAITING") }])
     let empty = try searchData([])
     let transport = MockTransport { query, variables in
         if query.contains("query Identity") { return identity }
@@ -594,13 +675,13 @@ private final class TestClock: @unchecked Sendable {
         if query.contains("query DeploymentApprovals") { return try approvalsData([]) }
         return empty
     }
-    _ = try await GitHubService(transport: transport).fetch(scope: RepositoryScope(organization: "example-org"))
+    _ = try await fetchAfterListing(GitHubService(transport: transport), RepositoryScope(organization: "example-org"))
     let checks = await transport.calls("WaitingDeployments")
     #expect(checks.map { $0.variables.keys.filter { $0.hasPrefix("n") }.count } == [20, 1])
     #expect(checks.last?.variables["n0"] == "app-21")
     let lookups = await transport.calls("DeploymentApprovals")
-    #expect(lookups.map(\.variables.count) == [20, 1])
-    #expect(lookups.last?.variables == ["d0": "DEP_21"])
+    #expect(lookups.map(\.variables.count) == [10, 1])
+    #expect(lookups.last?.variables == ["d0": "DEP_11"])
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PRCH_LIVE_ORG"] != nil))

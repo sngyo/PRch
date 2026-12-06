@@ -125,17 +125,16 @@ final class AppStore: ObservableObject {
     var activeOutgoing: [PullRequest] { pullRequestLists.activeOutgoing }
     var pendingOutgoing: [PullRequest] { pullRequestLists.pendingOutgoing }
     /// Runs waiting for this account's approval, newest first across organizations.
-    var deployments: [PendingDeployment] {
-        (snapshot?.deployments ?? []).sorted {
-            $0.waitingSince == $1.waitingSince ? $0.id < $1.id : $0.waitingSince > $1.waitingSince
-        }
-    }
+    private(set) var deployments: [PendingDeployment] = []
 
     // These partitions and local markers depend on fetched PRs and this account's saved IDs.
     // Reuse them across tab switches, hover updates and unrelated preferences.
     private func rebuildPullRequestLists() {
         pullRequestLists = PullRequestLists(snapshot: snapshot, pendingIDsByAccount: pendingPRIDsByAccount,
                                            starredIDsByAccount: starredPRIDsByAccount)
+        deployments = (snapshot?.deployments ?? []).sorted {
+            $0.waitingSince == $1.waitingSince ? $0.id < $1.id : $0.waitingSince > $1.waitingSince
+        }
     }
 
     func outgoingStatus(for pr: PullRequest) -> ReviewStatus {

@@ -242,7 +242,7 @@ public enum ReviewError: String, CaseIterable, Error, LocalizedError, Equatable,
         case .invalidResponse: "Could not read the GitHub response. Please try again."
         case .timedOut: "The connection to GitHub timed out. Please try again."
         case .tooManyResults: "Search exceeds GitHub’s 1,000-result limit. Only the latest 1,000 results per query are shown."
-        case .deploymentsUnavailable: "Could not check deployments awaiting your approval. Pull requests are up to date."
+        case .deploymentsUnavailable: "Could not check deployments awaiting your approval. Check that GitHub CLI can read Actions, environments, and deployments."
         }
     }
 }

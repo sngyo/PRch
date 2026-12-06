@@ -285,8 +285,7 @@ struct ReviewPanel: View {
             if navigation.section == .list, case .deployment(let id)? = selection,
                let deployment = visibleDeployments.first(where: { $0.id == id }) {
                 // An approval has no repo#number reference; its run URL is what gets shared.
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(deployment.url.absoluteString, forType: .string)
+                if RunURL.copy(deployment) { copyRequest = PRCopyRequest(prID: deployment.id) }
                 return true
             }
             guard navigation.section == .list, case .pullRequest(let id)? = selection,
@@ -332,8 +331,9 @@ struct ReviewPanel: View {
                     store.toggleRepository(repository)
                 }
             case .deployment(let id):
-                // Approvals have no details panel: both Open and Forward go to GitHub.
-                if action != .back { openDeployment(id) }
+                // Approvals have no details panel. Only Open goes to GitHub, so moving
+                // Forward through the list never opens a browser by surprise.
+                if action == .open { openDeployment(id) }
             }
         case .cancel: break
         }
@@ -639,7 +639,8 @@ struct ReviewPanel: View {
                             ForEach(deployments) { deployment in
                                 let item = PanelListItem.deployment(deployment.id)
                                 DeploymentRow(deployment: deployment, repositoryName: repositoryName(deployment),
-                                              open: { store.open(deployment.url) }, select: { selectListItem(item) })
+                                              open: { store.open(deployment.url) }, select: { selectListItem(item) },
+                                              copyRequest: copyRequest?.prID == deployment.id ? copyRequest?.id : nil)
                                     .id(item)
                                     .overlay { selectionOutline(navigation.section == .list && selection == item) }
                                     .accessibilityAddTraits(navigation.section == .list && selection == item ? .isSelected : [])

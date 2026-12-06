@@ -194,7 +194,7 @@
 "keyboard.help.standard" = "↑ / ↓: 項目を選択 · → / ←: 詳細・展開 / 戻る・折りたたみ";
 "keyboard.help.emacs" = "C-n / C-p: 次 / 前 · C-f / C-b: 詳細・展開 / 戻る・折りたたみ · C-s: 検索 · C-g: キャンセル（C = Control）";
 "keyboard.help.vim" = "j / k: 次 / 前 · l / h: 詳細・展開 / 戻る・折りたたみ · /: 検索 · Esc: キャンセル";
-"keyboard.help.common" = "Return: 選択中のPRをGitHubで開く・見出しを開閉 · ⌘C: 選択中のPRの参照（リポジトリ#番号）をコピー · ⌘1 / ⌘2: タブ切り替え · ⌘F: 検索。矢印キーは全モードで使えます。入力欄では通常の編集キーが使え、Returnで検索から一覧へ、Escで入力欄から戻ります。Escで前の画面に戻る・パネルを閉じることができます。";
+"keyboard.help.common" = "Return: 選択中のPR・承認待ちのデプロイをGitHubで開く・見出しを開閉 · ⌘C: 選択中のPRの参照（リポジトリ#番号）か、承認待ちのデプロイの実行ページのURLをコピー · ⌘1 / ⌘2: タブ切り替え · ⌘F: 検索。矢印キーは全モードで使えます。入力欄では通常の編集キーが使え、Returnで検索から一覧へ、Escで入力欄から戻ります。Escで前の画面に戻る・パネルを閉じることができます。";
 "keyboard.shortcut.title" = "PRchを開く・閉じる";
 "keyboard.shortcut.record" = "ショートカットを記録…";
 "keyboard.shortcut.recording" = "キーを押してください…";
@@ -210,7 +210,7 @@
 "autoRefresh.pausedSince" = "自動更新を一時停止中 · 最終更新 %@";
 "autoRefresh.pausedEmpty" = "自動更新を一時停止中 · ↻ で取得";
 "menu.summaryDeployments" = "あなたの承認待ちのデプロイ: %ld件";
-"error.deploymentsUnavailable" = "承認待ちのデプロイを確認できませんでした。PR は最新です。";
+"error.deploymentsUnavailable" = "承認待ちのデプロイを確認できませんでした。GitHub CLI が Actions・environment・デプロイを読めるか確認してください。";
 "deployments.title" = "承認待ちのデプロイ";
 "deployments.help" = "保護された environment へのデプロイで、あなたの承認を待っている workflow の実行です。承認は GitHub で行います（PRch は読み取りのみ）。";
 "deployments.waiting" = "承認待ち";
@@ -218,3 +218,4 @@
 "deployments.open" = "GitHub で開いて承認";
 "deployments.accessibility" = "%3$@ の %1$@ が %2$@ へのデプロイの承認を待っています";
 "deployments.openAccessibility" = "%1$@（%2$@）を GitHub で開く";
+"deployments.copyURL" = "実行ページのURLをコピー";
