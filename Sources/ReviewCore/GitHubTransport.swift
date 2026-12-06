@@ -67,6 +67,10 @@ public struct GitHubCLITransport: GitHubTransport {
         readers.wait()
         if !timeoutFlag.get().isEmpty { throw ReviewError.timedOut }
         guard process.terminationStatus == 0 else {
+            // gh exits non-zero whenever a GraphQL response carries errors, even beside data
+            // (a NOT_FOUND item in a batch). Hand such a response to the caller, which reads
+            // its typed errors; transport and HTTP failures fall through to the checks below.
+            if Self.isGraphQLResponse(output.get()) { return output.get() }
             // Raw stderr can contain private repository names. Never propagate it into logs/UI.
             let message = String(data: errors.get(), encoding: .utf8)?.lowercased() ?? ""
             if message.contains("rate limit") { throw ReviewError.rateLimited }
@@ -79,6 +83,13 @@ public struct GitHubCLITransport: GitHubTransport {
             throw ReviewError.api
         }
         return output.get()
+    }
+
+    /// A GraphQL response has `data` or an `errors` list; an HTTP error body such as
+    /// `{"message": "Bad credentials"}` has neither.
+    static func isGraphQLResponse(_ output: Data) -> Bool {
+        guard let object = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any] else { return false }
+        return object["data"] != nil || object["errors"] is [Any]
     }
 }
 

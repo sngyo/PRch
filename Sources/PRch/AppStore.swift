@@ -50,6 +50,8 @@ final class AppStore: ObservableObject {
             } else {
                 pollingTask?.cancel()
                 nextRefreshAt = nil
+                // An environment listing may still be paging through a large organization.
+                Task { [service] in await service.cancelBackgroundWork() }
             }
         }
     }

@@ -671,7 +671,7 @@ private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScop
     let transport = MockTransport { query, variables in
         if query.contains("query Identity") { return identity }
         if query.contains("query ProtectedEnvironments") { return environments }
-        if query.contains("query WaitingDeployments") { return variables["n0"] == "app-1" ? waiting : try waitingData([:]) }
+        if query.contains("query WaitingDeployments") { return variables["n0"] == "app-1" ? waiting : try waitingData(["r0": []]) }
         if query.contains("query DeploymentApprovals") { return try approvalsData([]) }
         return empty
     }
@@ -682,6 +682,91 @@ private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScop
     let lookups = await transport.calls("DeploymentApprovals")
     #expect(lookups.map(\.variables.count) == [10, 1])
     #expect(lookups.last?.variables == ["d0": "DEP_11"])
+}
+
+@Test func failedRebuildKeepsCheckingWithTheOldListingAndWarns() async throws {
+    let environments = try environmentsData([protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
+    let waiting = try waitingData(["r0": [("DEP_APP", "WAITING")]])
+    let approvals = try approvalsData([approval(environment: "production")])
+    let empty = try searchData([])
+    let transport = MockTransport { query, _ in
+        if query.contains("query Identity") { return identity }
+        // FailAfterFirst makes every listing after the first fail.
+        if query.contains("query ProtectedEnvironments") { return environments }
+        if query.contains("query WaitingDeployments") { return waiting }
+        if query.contains("query DeploymentApprovals") { return approvals }
+        return empty
+    }
+    let failing = FailAfterFirst(transport, operation: "ProtectedEnvironments")
+    let clock = TestClock()
+    let service = GitHubService(transport: failing, clock: { clock.now() })
+    let scope = RepositoryScope(organization: "example-org")
+    _ = try await fetchAfterListing(service, scope)
+    clock.advance(DeploymentCheckState.listingMaxAge)
+    let rebuilding = try await service.fetch(scope: scope)
+    #expect(rebuilding.deployments.count == 1 && rebuilding.warnings.isEmpty)
+    await service.deploymentState.waitForBuilds()
+    // Newly protected environments could be missing, so say so, but keep the known approvals.
+    let outdated = try await service.fetch(scope: scope)
+    #expect(outdated.deployments.count == 1)
+    #expect(outdated.warnings == [ReviewWarning(reason: .deploymentsUnavailable)])
+    #expect(await transport.count("ProtectedEnvironments") == 2)
+    clock.advance(DeploymentCheckState.retryDelay)
+    _ = try await service.fetch(scope: scope)
+    await service.deploymentState.waitForBuilds()
+    #expect(await transport.count("ProtectedEnvironments") == 3)
+}
+
+@Test func concurrentRefreshesShareOneListingBuild() async throws {
+    let state = DeploymentCheckState()
+    let gate = AsyncStream<Void>.makeStream()
+    let builds = TestCounter()
+    let build: @Sendable () async throws -> [ProtectedRepository] = {
+        builds.increment()
+        for await _ in gate.stream { break }
+        return [ProtectedRepository(name: "app", environments: ["production"])]
+    }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    #expect(await state.listing("key", now: now, clock: { now }, build: build) == .building)
+    #expect(await state.listing("key", now: now, clock: { now }, build: build) == .building)
+    gate.continuation.yield()
+    await state.waitForBuilds()
+    #expect(builds.value == 1)
+    #expect(await state.listing("key", now: now, clock: { now }, build: build)
+            == .ready([ProtectedRepository(name: "app", environments: ["production"])], fetchedAt: now, rebuildFailed: false))
+    // A listing recorded a moment after the caller read the clock is still current.
+    #expect(await state.listing("key", now: now.addingTimeInterval(-1), clock: { now }, build: build)
+            == .ready([ProtectedRepository(name: "app", environments: ["production"])], fetchedAt: now, rebuildFailed: false))
+    #expect(builds.value == 1)
+}
+
+@Test func onlyGraphQLResponsesPassThroughAFailedExit() {
+    #expect(GitHubCLITransport.isGraphQLResponse(Data(#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND"}]}"#.utf8)))
+    #expect(GitHubCLITransport.isGraphQLResponse(Data(#"{"errors":[{"type":"RATE_LIMITED"}]}"#.utf8)))
+    #expect(!GitHubCLITransport.isGraphQLResponse(Data(#"{"message":"Bad credentials","status":"401"}"#.utf8)))
+    #expect(!GitHubCLITransport.isGraphQLResponse(Data("gh: not json".utf8)))
+}
+
+/// Passes requests through, except that `operation` fails after its first success.
+private actor FailAfterFirst: GitHubTransport {
+    let base: MockTransport
+    let operation: String
+    var seen = 0
+    init(_ base: MockTransport, operation: String) { self.base = base; self.operation = operation }
+    func request(query: String, variables: [String: String]) async throws -> Data {
+        let data = try await base.request(query: query, variables: variables)
+        guard query.contains("query \(operation)") else { return data }
+        seen += 1
+        if seen > 1 { throw ReviewError.api }
+        return data
+    }
+}
+
+private final class TestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["PRCH_LIVE_ORG"] != nil))

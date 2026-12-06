@@ -3,9 +3,13 @@ import Foundation
 public protocol ReviewService: Sendable {
     func fetch(scope: RepositoryScope) async throws -> ReviewSnapshot
     func repositories(organization: String) async throws -> [Repository]
+    /// Stops work a refresh started in the background, so nothing contacts GitHub on its own.
+    func cancelBackgroundWork() async
 }
 
 public extension ReviewService {
+    func cancelBackgroundWork() async {}
+
     /// Publish only a complete refresh. A failing organization must not silently
     /// disappear from aggregate counts or make stale data appear current.
     func fetch(scopes: [RepositoryScope]) async throws -> ReviewSnapshot {
