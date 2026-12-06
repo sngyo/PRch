@@ -44,7 +44,7 @@ public extension ReviewService {
 
 public struct GitHubService: ReviewService {
     private let transport: any GitHubTransport
-    let environmentCache = ProtectedEnvironmentCache()
+    let deploymentState = DeploymentCheckState()
     let clock: @Sendable () -> Date
     public init(transport: any GitHubTransport = GitHubCLITransport(), clock: @escaping @Sendable () -> Date = { Date() }) {
         self.transport = transport
@@ -62,6 +62,8 @@ public struct GitHubService: ReviewService {
         if scope.isEmptySelection {
             return ReviewSnapshot(login: login, pullRequests: [], avatarURL: avatarURL)
         }
+        // Runs beside the searches, so an hourly environment listing does not delay the PRs.
+        async let approvals = deploymentCheck(scope: scope, login: login)
         let base = "is:pr is:open archived:false org:\(scope.organization) sort:updated-desc"
         async let requested = search("\(base) user-review-requested:\(login)")
         async let reviewed = search("\(base) reviewed-by:\(login)")
@@ -82,19 +84,11 @@ public struct GitHubService: ReviewService {
             result.append(ReviewClassifier.map(pr, viewer: login, directlyRequested: requestedIDs.contains(pr.id)))
         }
         let truncated = requests.truncated || reviews.truncated || own.truncated
-        var warnings = truncated ? [ReviewWarning(reason: .tooManyResults)] : []
-        var deployments: [PendingDeployment] = []
-        do {
-            deployments = try await pendingDeployments(scope: scope)
-        } catch {
-            try Task.checkCancellation()
-            // Approvals must not hold back the pull request lists. Say they are missing,
-            // and list the environments again on the next refresh in case they changed.
-            await environmentCache.forget(organization: scope.organization)
-            warnings.append(ReviewWarning(reason: .deploymentsUnavailable))
-        }
+        let check = await approvals
+        try Task.checkCancellation()
+        let warnings = (truncated ? [ReviewWarning(reason: .tooManyResults)] : []) + [check.warning].compactMap { $0 }
         return ReviewSnapshot(login: login, pullRequests: result, warnings: warnings, avatarURL: avatarURL,
-                              deployments: deployments)
+                              deployments: check.deployments)
     }
 
     public func repositories(organization: String) async throws -> [Repository] {

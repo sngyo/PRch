@@ -262,7 +262,10 @@ final class AppStore: ObservableObject {
             ? l10n.text("menu.summaryIncludingApproved", pendingCount, changesRequestedCount, approvedCount, organizations)
             : l10n.text("menu.summary", pendingCount, changesRequestedCount, organizations)
         let deployments = deploymentCount > 0 ? "\n" + l10n.text("menu.summaryDeployments", deploymentCount) : ""
-        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount) + deployments
+        // ↓ silently drops approvals that could not be checked, so say so here.
+        let unchecked = (snapshot?.warnings ?? []).filter { $0.reason == .deploymentsUnavailable }
+            .map { "\n" + l10n.warning($0) }.joined()
+        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount) + deployments + unchecked
     }
     var hasStaleData: Bool { error != nil && snapshot != nil }
     /// Panel status; a pause outranks an error because no retry is running.

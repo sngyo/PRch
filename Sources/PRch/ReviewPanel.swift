@@ -282,6 +282,13 @@ struct ReviewPanel: View {
         switch action {
         case .copy:
             guard !event.isARepeat else { return true }
+            if navigation.section == .list, case .deployment(let id)? = selection,
+               let deployment = visibleDeployments.first(where: { $0.id == id }) {
+                // An approval has no repo#number reference; its run URL is what gets shared.
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(deployment.url.absoluteString, forType: .string)
+                return true
+            }
             guard navigation.section == .list, case .pullRequest(let id)? = selection,
                   keyboardItems.contains(.pullRequest(id)),
                   let pr = (filteredPRs + pendingPRs).first(where: { $0.id == id }) else { return false }
@@ -409,8 +416,10 @@ struct ReviewPanel: View {
                 }.font(.system(size: 12)).foregroundStyle(Palette.amber).padding(10)
                     .background(Palette.amber.opacity(0.08))
             }
-            if let warning = store.snapshot?.warnings.first {
-                Text(l10n.warning(warning)).font(.system(size: 12)).foregroundStyle(Palette.amber).padding(8)
+            // Show every warning: a truncated search must not hide a failed approval check.
+            if let warnings = store.snapshot?.warnings, !warnings.isEmpty {
+                Text(warnings.map(l10n.warning).joined(separator: "\n"))
+                    .font(.system(size: 12)).foregroundStyle(Palette.amber).padding(8)
             }
             list(filtered: filtered, pending: pending, deployments: approvals)
             footer
