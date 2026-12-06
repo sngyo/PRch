@@ -53,7 +53,9 @@ actor DeploymentCheckState {
                 }
             }
         }
-        if let current { return .ready(current.repositories, fetchedAt: current.fetchedAt, rebuildFailed: isDue && recentlyFailed) }
+        // The last build failed until one succeeds, including while a retry is running.
+        let rebuildFailed = isDue && listingFailures[key] != nil
+        if let current { return .ready(current.repositories, fetchedAt: current.fetchedAt, rebuildFailed: rebuildFailed) }
         return recentlyFailed ? .failed : .building
     }
 
@@ -91,10 +93,12 @@ actor DeploymentCheckState {
         for build in Array(builds.values) { await build.value }
     }
 
-    /// A date after `now` counts as recent: callers read the clock before entering the actor,
-    /// and a build may record a later time in between.
+    /// A date up to a minute after `now` counts as recent: callers read the clock before
+    /// entering the actor, and a build may record a later time in between. A larger gap
+    /// means the clock moved back, and must not pause checks until it catches up.
     private static func isRecent(_ date: Date, now: Date, within interval: TimeInterval) -> Bool {
-        now.timeIntervalSince(date) < interval
+        let age = now.timeIntervalSince(date)
+        return age > -60 && age < interval
     }
 }
 
@@ -109,7 +113,7 @@ extension GitHubService {
     func deploymentCheck(scope: RepositoryScope, login: String) async -> (deployments: [PendingDeployment], warning: ReviewWarning?) {
         do {
             let result = try await pendingDeployments(scope: scope, login: login)
-            return (result.deployments, result.listingOutdated ? ReviewWarning(reason: .deploymentsUnavailable) : nil)
+            return (result.deployments, result.listingOutdated ? ReviewWarning(reason: .deploymentsOutdated) : nil)
         } catch {
             return ([], ReviewWarning(reason: .deploymentsUnavailable))
         }

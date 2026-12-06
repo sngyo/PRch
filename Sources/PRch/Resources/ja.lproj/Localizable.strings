@@ -219,3 +219,4 @@
 "deployments.accessibility" = "%3$@ の %1$@ が %2$@ へのデプロイの承認を待っています";
 "deployments.openAccessibility" = "%1$@（%2$@）を GitHub で開く";
 "deployments.copyURL" = "実行ページのURLをコピー";
+"error.deploymentsOutdated" = "保護された environment の一覧を更新できませんでした。新しく保護された environment の承認待ちは表示されないことがあります。";

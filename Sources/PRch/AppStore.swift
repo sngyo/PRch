@@ -264,7 +264,7 @@ final class AppStore: ObservableObject {
             : l10n.text("menu.summary", pendingCount, changesRequestedCount, organizations)
         let deployments = deploymentCount > 0 ? "\n" + l10n.text("menu.summaryDeployments", deploymentCount) : ""
         // ↓ silently drops approvals that could not be checked, so say so here.
-        let unchecked = (snapshot?.warnings ?? []).filter { $0.reason == .deploymentsUnavailable }
+        let unchecked = (snapshot?.warnings ?? []).filter { [.deploymentsUnavailable, .deploymentsOutdated].contains($0.reason) }
             .map { "\n" + l10n.warning($0) }.joined()
         return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount) + deployments + unchecked
     }

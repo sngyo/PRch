@@ -709,10 +709,12 @@ private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScop
     // Newly protected environments could be missing, so say so, but keep the known approvals.
     let outdated = try await service.fetch(scope: scope)
     #expect(outdated.deployments.count == 1)
-    #expect(outdated.warnings == [ReviewWarning(reason: .deploymentsUnavailable)])
+    #expect(outdated.warnings == [ReviewWarning(reason: .deploymentsOutdated)])
     #expect(await transport.count("ProtectedEnvironments") == 2)
+    // The warning stays while the retry runs, until a rebuild succeeds.
     clock.advance(DeploymentCheckState.retryDelay)
-    _ = try await service.fetch(scope: scope)
+    let retrying = try await service.fetch(scope: scope)
+    #expect(retrying.warnings == [ReviewWarning(reason: .deploymentsOutdated)])
     await service.deploymentState.waitForBuilds()
     #expect(await transport.count("ProtectedEnvironments") == 3)
 }
@@ -787,6 +789,48 @@ private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScop
     // The lookup answered with another organization's run as well; each scope keeps its own.
     #expect(result.deployments.map(\.repositoryFullName) == ["example-org/app"])
     #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "another-org")])
+}
+
+@Test func onlyTheApprovalQueriesAcceptPartialErrors() async throws {
+    let environments = try environmentsData([protectedRepository("gone", [("production", ["REQUIRED_REVIEWERS"])]),
+                                             protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
+    let waiting = try waitingData(["r0": nil, "r1": [("DEP_APP", "WAITING")]])
+    let approvals = try approvalsData([NSNull(), approval(environment: "production")], notFound: true)
+    let empty = try searchData([])
+    let base = MockTransport { query, _ in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return environments }
+        if query.contains("query WaitingDeployments") { return waiting }
+        if query.contains("query DeploymentApprovals") { return approvals }
+        return empty
+    }
+    // Behaves like gh: any GraphQL error fails a plain request.
+    let strict = StrictTransport(base)
+    let service = GitHubService(transport: strict)
+    let scope = RepositoryScope(organization: "example-org")
+    _ = try await service.fetch(scope: scope)
+    await service.deploymentState.waitForBuilds()
+    let result = try await service.fetch(scope: scope)
+    #expect(result.deployments.map(\.repository) == ["app"] && result.warnings.isEmpty)
+    #expect(await strict.partialOperations == ["DeploymentApprovals", "WaitingDeployments"])
+}
+
+/// Like gh, fails a plain request whose response carries GraphQL errors.
+private actor StrictTransport: GitHubTransport {
+    let base: MockTransport
+    var partialOperations = Set<String>()
+    init(_ base: MockTransport) { self.base = base }
+    func request(query: String, variables: [String: String]) async throws -> Data {
+        let data = try await base.request(query: query, variables: variables)
+        if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], object["errors"] != nil {
+            throw ReviewError.api
+        }
+        return data
+    }
+    func requestAllowingPartialErrors(query: String, variables: [String: String]) async throws -> Data {
+        if let name = query.firstMatch(of: /query (\w+)/)?.1 { partialOperations.insert(String(name)) }
+        return try await base.request(query: query, variables: variables)
+    }
 }
 
 /// Passes requests through, except that `operation` fails after its first success.

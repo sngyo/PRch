@@ -219,3 +219,4 @@
 "deployments.accessibility" = "%1$@ to %2$@ in %3$@, waiting for your approval";
 "deployments.openAccessibility" = "Open %1$@ to %2$@ on GitHub";
 "deployments.copyURL" = "Copy run URL";
+"error.deploymentsOutdated" = "Could not refresh the list of protected environments. Approvals in newly protected environments may be missing.";

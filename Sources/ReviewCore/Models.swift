@@ -228,7 +228,7 @@ public struct ReviewWarning: Equatable, Sendable {
 
 public enum ReviewError: String, CaseIterable, Error, LocalizedError, Equatable, Sendable {
     case invalidOrganization, organizationUnavailable, cliMissing, authentication, network, rateLimited
-    case api, invalidResponse, timedOut, tooManyResults, deploymentsUnavailable
+    case api, invalidResponse, timedOut, tooManyResults, deploymentsUnavailable, deploymentsOutdated
 
     public var errorDescription: String? {
         switch self {
@@ -243,6 +243,7 @@ public enum ReviewError: String, CaseIterable, Error, LocalizedError, Equatable,
         case .timedOut: "The connection to GitHub timed out. Please try again."
         case .tooManyResults: "Search exceeds GitHub’s 1,000-result limit. Only the latest 1,000 results per query are shown."
         case .deploymentsUnavailable: "Could not check deployments awaiting your approval. Check that GitHub CLI can read Actions, environments, and deployments."
+        case .deploymentsOutdated: "Could not refresh the list of protected environments. Approvals in newly protected environments may be missing."
         }
     }
 }
