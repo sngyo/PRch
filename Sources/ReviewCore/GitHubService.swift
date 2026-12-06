@@ -157,7 +157,9 @@ public struct GitHubService: ReviewService {
     /// then return null for the missing items instead of failing as a whole.
     func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String],
                                           allowingNotFound: Bool = false) async throws -> T {
-        let bytes = try await transport.request(query: query, variables: variables)
+        let bytes = allowingNotFound
+            ? try await transport.requestAllowingPartialErrors(query: query, variables: variables)
+            : try await transport.request(query: query, variables: variables)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let envelope: Envelope<T>

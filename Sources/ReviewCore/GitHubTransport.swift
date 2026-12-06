@@ -3,6 +3,15 @@ import Darwin
 
 public protocol GitHubTransport: Sendable {
     func request(query: String, variables: [String: String]) async throws -> Data
+    /// Like `request`, but returns a response that has data beside typed GraphQL errors
+    /// (a NOT_FOUND item in a batch), so the caller can skip the missing items.
+    func requestAllowingPartialErrors(query: String, variables: [String: String]) async throws -> Data
+}
+
+public extension GitHubTransport {
+    func requestAllowingPartialErrors(query: String, variables: [String: String]) async throws -> Data {
+        try await request(query: query, variables: variables)
+    }
 }
 
 /// Authentication stays with gh. The app never asks for, reads, or persists its token.
@@ -10,15 +19,23 @@ public struct GitHubCLITransport: GitHubTransport {
     public init() {}
 
     public func request(query: String, variables: [String: String]) async throws -> Data {
+        try await request(query: query, variables: variables, allowingPartialErrors: false)
+    }
+
+    public func requestAllowingPartialErrors(query: String, variables: [String: String]) async throws -> Data {
+        try await request(query: query, variables: variables, allowingPartialErrors: true)
+    }
+
+    private func request(query: String, variables: [String: String], allowingPartialErrors: Bool) async throws -> Data {
         let input = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
         let result = try await Task.detached(priority: .utility) {
-            try Self.run(input: input)
+            try Self.run(input: input, allowingPartialErrors: allowingPartialErrors)
         }.value
         try Task.checkCancellation()
         return result
     }
 
-    private static func run(input: Data) throws -> Data {
+    private static func run(input: Data, allowingPartialErrors: Bool) throws -> Data {
         let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh"]
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw ReviewError.cliMissing
@@ -68,9 +85,9 @@ public struct GitHubCLITransport: GitHubTransport {
         if !timeoutFlag.get().isEmpty { throw ReviewError.timedOut }
         guard process.terminationStatus == 0 else {
             // gh exits non-zero whenever a GraphQL response carries errors, even beside data
-            // (a NOT_FOUND item in a batch). Hand such a response to the caller, which reads
-            // its typed errors; transport and HTTP failures fall through to the checks below.
-            if Self.isGraphQLResponse(output.get()) { return output.get() }
+            // (a NOT_FOUND item in a batch). Callers that can skip missing items get such a
+            // response; untyped errors such as timeouts still go through the checks below.
+            if allowingPartialErrors, Self.isPartialGraphQLResponse(output.get()) { return output.get() }
             // Raw stderr can contain private repository names. Never propagate it into logs/UI.
             let message = String(data: errors.get(), encoding: .utf8)?.lowercased() ?? ""
             if message.contains("rate limit") { throw ReviewError.rateLimited }
@@ -85,11 +102,13 @@ public struct GitHubCLITransport: GitHubTransport {
         return output.get()
     }
 
-    /// A GraphQL response has `data` or an `errors` list; an HTTP error body such as
-    /// `{"message": "Bad credentials"}` has neither.
-    static func isGraphQLResponse(_ output: Data) -> Bool {
-        guard let object = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any] else { return false }
-        return object["data"] != nil || object["errors"] is [Any]
+    /// Data beside errors that all carry a type. An HTTP error body such as
+    /// `{"message": "Bad credentials"}` has no data, and an untyped error such as a
+    /// GraphQL timeout must keep its retry classification.
+    static func isPartialGraphQLResponse(_ output: Data) -> Bool {
+        guard let object = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any],
+              object["data"] is [String: Any], let errors = object["errors"] as? [[String: Any]] else { return false }
+        return errors.allSatisfy { $0["type"] is String }
     }
 }
 

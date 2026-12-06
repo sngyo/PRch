@@ -740,11 +740,53 @@ private func fetchAfterListing(_ service: GitHubService, _ scope: RepositoryScop
     #expect(builds.value == 1)
 }
 
-@Test func onlyGraphQLResponsesPassThroughAFailedExit() {
-    #expect(GitHubCLITransport.isGraphQLResponse(Data(#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND"}]}"#.utf8)))
-    #expect(GitHubCLITransport.isGraphQLResponse(Data(#"{"errors":[{"type":"RATE_LIMITED"}]}"#.utf8)))
-    #expect(!GitHubCLITransport.isGraphQLResponse(Data(#"{"message":"Bad credentials","status":"401"}"#.utf8)))
-    #expect(!GitHubCLITransport.isGraphQLResponse(Data("gh: not json".utf8)))
+@Test func onlyPartialResponsesWithTypedErrorsPassThroughAFailedExit() {
+    #expect(GitHubCLITransport.isPartialGraphQLResponse(Data(#"{"data":{"a":null},"errors":[{"type":"NOT_FOUND"}]}"#.utf8)))
+    // A GraphQL timeout has no type and keeps its retry classification from gh's message.
+    #expect(!GitHubCLITransport.isPartialGraphQLResponse(Data(#"{"data":{"a":null},"errors":[{"message":"timeout"}]}"#.utf8)))
+    #expect(!GitHubCLITransport.isPartialGraphQLResponse(Data(#"{"data":null,"errors":[{"type":"RATE_LIMITED"}]}"#.utf8)))
+    #expect(!GitHubCLITransport.isPartialGraphQLResponse(Data(#"{"message":"Bad credentials","status":"401"}"#.utf8)))
+    #expect(!GitHubCLITransport.isPartialGraphQLResponse(Data("gh: not json".utf8)))
+}
+
+@Test func otherErrorsBesideNotFoundStillFailTheCheck() async throws {
+    let environments = try environmentsData([protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
+    let waiting = try data(["data": ["r0": NSNull()], "errors": [["type": "NOT_FOUND"], ["type": "FORBIDDEN"]]])
+    let empty = try searchData([])
+    let transport = MockTransport { query, _ in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return environments }
+        if query.contains("query WaitingDeployments") { return waiting }
+        return empty
+    }
+    let (_, result) = try await fetchAfterListing(GitHubService(transport: transport), RepositoryScope(organization: "example-org"))
+    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "example-org")])
+}
+
+@Test func organizationsKeepTheirOwnApprovalsAndWarnings() async throws {
+    let environments = try environmentsData([protectedRepository("app", [("production", ["REQUIRED_REVIEWERS"])])])
+    let waiting = try waitingData(["r0": [("DEP_APP", "WAITING")]])
+    let approvals = try approvalsData([approval(environment: "production"),
+                                       approval(environment: "production", owner: "another-org", runID: 601)])
+    let empty = try searchData([])
+    let transport = MockTransport { query, variables in
+        if query.contains("query Identity") { return identity }
+        if query.contains("query ProtectedEnvironments") { return environments }
+        if query.contains("query WaitingDeployments") {
+            if variables["owner"] == "another-org" { throw ReviewError.api }
+            return waiting
+        }
+        if query.contains("query DeploymentApprovals") { return approvals }
+        return empty
+    }
+    let service = GitHubService(transport: transport)
+    let scopes = [RepositoryScope(organization: "example-org"), RepositoryScope(organization: "another-org")]
+    _ = try await service.fetch(scopes: scopes)
+    await service.deploymentState.waitForBuilds()
+    let result = try await service.fetch(scopes: scopes)
+    // The lookup answered with another organization's run as well; each scope keeps its own.
+    #expect(result.deployments.map(\.repositoryFullName) == ["example-org/app"])
+    #expect(result.warnings == [ReviewWarning(reason: .deploymentsUnavailable, organization: "another-org")])
 }
 
 /// Passes requests through, except that `operation` fails after its first success.

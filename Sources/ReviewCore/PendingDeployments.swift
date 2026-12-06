@@ -74,7 +74,7 @@ actor DeploymentCheckState {
         listings[key]?.fetchedAt = .distantPast
     }
 
-    /// Stops listings in progress, for when auto-refresh is turned off or a scope changes.
+    /// Stops listings in progress while auto-refresh is off.
     func cancelBuilds() {
         for build in builds.values { build.cancel() }
     }

@@ -394,6 +394,31 @@ private actor PendingService: ReviewService {
     #expect(!store.menuBarSummary.contains("Deployments awaiting"))
 }
 
+private actor CancelCountingService: ReviewService {
+    var cancellations = 0
+    func fetch(scope: RepositoryScope) async throws -> ReviewSnapshot { ReviewSnapshot(login: "you", pullRequests: []) }
+    func repositories(organization: String) async throws -> [Repository] { [] }
+    func cancelBackgroundWork() async { cancellations += 1 }
+}
+
+@Test @MainActor func pausedRefreshStopsBackgroundWorkItStarted() async throws {
+    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let service = CancelCountingService()
+    let store = AppStore(service: service, preferences: preferences, startsPolling: false)
+    store.save(RepositoryScope(organization: "example-org"))
+    for await refreshing in store.$isRefreshing.values { if !refreshing { break } }
+    #expect(await service.cancellations == 0)
+    store.autoRefreshEnabled = false
+    for _ in 0..<1_000 { if await service.cancellations > 0 { break }; await Task.yield() }
+    #expect(await service.cancellations == 1)
+    // A manual refresh while paused stops what it started in the background.
+    store.refresh()
+    for await refreshing in store.$isRefreshing.values { if !refreshing { break } }
+    #expect(await service.cancellations == 2)
+}
+
 @Test func pullRequestInboxURLPointsAtGitHub() {
     let url = AppStore.pullRequestInboxURL
     #expect(url.scheme == "https")

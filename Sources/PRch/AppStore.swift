@@ -310,22 +310,25 @@ final class AppStore: ObservableObject {
         let requestedScopes = scopes
         isRefreshing = true
         refreshTask = Task { [weak self, service] in
-            do {
-                let result = try await service.fetch(scopes: requestedScopes)
-                guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            let outcome: Result<ReviewSnapshot, any Error>
+            do { outcome = .success(try await service.fetch(scopes: requestedScopes)) }
+            catch { outcome = .failure(error) }
+            // While paused, the refresh button fetches once: stop any environment listing that
+            // refresh started in the background.
+            if self?.autoRefreshEnabled != true { await service.cancelBackgroundWork() }
+            guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            switch outcome {
+            case .success(let result):
                 self.acceptSnapshot(result)
                 self.failureCount = 0
                 self.failure = nil
-                self.isRefreshing = false
-                self.scheduleNextRefresh()
-            } catch {
-                guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            case .failure(let error):
                 let failure = (error as? ReviewError) ?? .api
                 self.failureCount = self.failure == failure ? min(self.failureCount + 1, 4) : 1
                 self.failure = failure
-                self.isRefreshing = false
-                self.scheduleNextRefresh()
             }
+            self.isRefreshing = false
+            self.scheduleNextRefresh()
         }
     }
 
