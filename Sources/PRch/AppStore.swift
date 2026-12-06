@@ -124,6 +124,12 @@ final class AppStore: ObservableObject {
     var pendingIncoming: [PullRequest] { pullRequestLists.pendingIncoming }
     var activeOutgoing: [PullRequest] { pullRequestLists.activeOutgoing }
     var pendingOutgoing: [PullRequest] { pullRequestLists.pendingOutgoing }
+    /// Runs waiting for this account's approval, newest first across organizations.
+    var deployments: [PendingDeployment] {
+        (snapshot?.deployments ?? []).sorted {
+            $0.waitingSince == $1.waitingSince ? $0.id < $1.id : $0.waitingSince > $1.waitingSince
+        }
+    }
 
     // These partitions and local markers depend on fetched PRs and this account's saved IDs.
     // Reuse them across tab switches, hover updates and unrelated preferences.
@@ -244,6 +250,9 @@ final class AppStore: ObservableObject {
     var changesRequestedCount: Int { activeOutgoing.filter { $0.outgoingStatus == .changes }.count }
     var approvedCount: Int { activeOutgoing.filter { outgoingStatus(for: $0) == .approved }.count }
     var menuBarOutgoingCount: Int { changesRequestedCount + (menuBarIncludesApproved ? approvedCount : 0) }
+    var deploymentCount: Int { snapshot?.deployments.count ?? 0 }
+    /// ↓ counts everything waiting on this account: reviews and deployment approvals.
+    var menuBarIncomingCount: Int { pendingCount + deploymentCount }
     var menuBarSummary: String {
         if !autoRefreshEnabled { return l10n.text("common.appMessage", l10n.text("autoRefresh.paused")) }
         if let error { return l10n.text("common.appMessage", error) }
@@ -252,7 +261,8 @@ final class AppStore: ObservableObject {
         let summary = menuBarIncludesApproved
             ? l10n.text("menu.summaryIncludingApproved", pendingCount, changesRequestedCount, approvedCount, organizations)
             : l10n.text("menu.summary", pendingCount, changesRequestedCount, organizations)
-        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount)
+        let deployments = deploymentCount > 0 ? "\n" + l10n.text("menu.summaryDeployments", deploymentCount) : ""
+        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount) + deployments
     }
     var hasStaleData: Bool { error != nil && snapshot != nil }
     /// Panel status; a pause outranks an error because no retry is running.
@@ -279,8 +289,11 @@ final class AppStore: ObservableObject {
 
     func refresh() {
         guard !isDemo else {
-            acceptSnapshot(ReviewSnapshot(login: "you", pullRequests: DemoData.snapshot.pullRequests.filter {
+            let demo = DemoData.snapshot
+            acceptSnapshot(ReviewSnapshot(login: "you", pullRequests: demo.pullRequests.filter {
                 pr in scopes.contains { $0.contains(owner: pr.repositoryOwner, name: pr.repository) }
+            }, deployments: demo.deployments.filter { deployment in
+                scopes.contains { $0.contains(owner: deployment.repositoryOwner, name: deployment.repository) }
             }))
             return
         }

@@ -219,7 +219,7 @@ struct MenuBarImageState: Equatable {
         isPaused = !store.autoRefreshEnabled
         hasError = store.failure != nil
         style = store.menuBarStyle
-        reviews = store.pendingCount
+        reviews = store.menuBarIncomingCount
         outgoing = store.menuBarOutgoingCount
         unread = store.unreadActivityCount
         activityStyle = store.activityIndicatorStyle

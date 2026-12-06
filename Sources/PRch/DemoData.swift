@@ -41,6 +41,16 @@ enum DemoData {
                                updatedAt: Date().addingTimeInterval(-Double((offset + 1) * 1_200)), reviewers: reviewers,
                                incomingStatus: own ? nil : status, outgoingStatus: status, isAuthored: own,
                                checkState: status == .changes ? "FAILURE" : "SUCCESS", repositoryOwner: "example-org")
-        })
+        }, deployments: deployments)
+    }
+
+    static var deployments: [PendingDeployment] {
+        [(128, "Release", "v1.8.0 を公開", "production", "sample-api", 1_500.0),
+         (311, "Deploy", "トップページの読み込みを高速化", "staging", "sample-web", 5_400.0)].map { spec in
+            let (run, workflow, title, environment, repo, age) = spec
+            return PendingDeployment(runID: run, runNumber: run, workflow: workflow, title: title, environment: environment,
+                                     url: URL(string: "https://github.com")!, repository: repo, repositoryOwner: "example-org",
+                                     waitingSince: Date().addingTimeInterval(-age))
+        }
     }
 }

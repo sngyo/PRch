@@ -15,6 +15,7 @@ public extension ReviewService {
         }
         var merged: ReviewSnapshot?
         var seen = Set<String>()
+        var seenDeployments = Set<String>()
         for scope in scopes {
             try Task.checkCancellation()
             // Empty groups contribute no PRs; one identity request is still useful
@@ -30,6 +31,9 @@ public extension ReviewService {
             merged?.pullRequests += result.pullRequests.filter {
                 scope.contains(owner: $0.repositoryOwner, name: $0.repository) && seen.insert($0.id).inserted
             }
+            merged?.deployments += result.deployments.filter {
+                scope.contains(owner: $0.repositoryOwner, name: $0.repository) && seenDeployments.insert($0.id).inserted
+            }
             merged?.warnings += result.warnings.map { ReviewWarning(reason: $0.reason, organization: scope.organization) }
         }
         guard var snapshot = merged else { throw ReviewError.invalidResponse }
@@ -40,7 +44,12 @@ public extension ReviewService {
 
 public struct GitHubService: ReviewService {
     private let transport: any GitHubTransport
-    public init(transport: any GitHubTransport = GitHubCLITransport()) { self.transport = transport }
+    let environmentCache = ProtectedEnvironmentCache()
+    let clock: @Sendable () -> Date
+    public init(transport: any GitHubTransport = GitHubCLITransport(), clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.transport = transport
+        self.clock = clock
+    }
 
     public func fetch(scope: RepositoryScope) async throws -> ReviewSnapshot {
         guard scope.isValid else { throw ReviewError.invalidOrganization }
@@ -73,8 +82,19 @@ public struct GitHubService: ReviewService {
             result.append(ReviewClassifier.map(pr, viewer: login, directlyRequested: requestedIDs.contains(pr.id)))
         }
         let truncated = requests.truncated || reviews.truncated || own.truncated
-        return ReviewSnapshot(login: login, pullRequests: result,
-                              warnings: truncated ? [ReviewWarning(reason: .tooManyResults)] : [], avatarURL: avatarURL)
+        var warnings = truncated ? [ReviewWarning(reason: .tooManyResults)] : []
+        var deployments: [PendingDeployment] = []
+        do {
+            deployments = try await pendingDeployments(scope: scope)
+        } catch {
+            try Task.checkCancellation()
+            // Approvals must not hold back the pull request lists. Say they are missing,
+            // and list the environments again on the next refresh in case they changed.
+            await environmentCache.forget(organization: scope.organization)
+            warnings.append(ReviewWarning(reason: .deploymentsUnavailable))
+        }
+        return ReviewSnapshot(login: login, pullRequests: result, warnings: warnings, avatarURL: avatarURL,
+                              deployments: deployments)
     }
 
     public func repositories(organization: String) async throws -> [Repository] {
@@ -135,7 +155,7 @@ public struct GitHubService: ReviewService {
         }
     }
 
-    private func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String]) async throws -> T {
+    func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String]) async throws -> T {
         let bytes = try await transport.request(query: query, variables: variables)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601

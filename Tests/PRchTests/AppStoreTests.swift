@@ -372,6 +372,28 @@ private actor PendingService: ReviewService {
     #expect(!store.isRepositoryCollapsed("another-org/sample-docs"))
 }
 
+@Test @MainActor func deploymentApprovalsCountTowardIncomingAndFollowScope() throws {
+    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
+    store.language = .english
+    #expect(store.deploymentCount == 2)
+    #expect(store.deployments.map(\.repository) == ["sample-api", "sample-web"])
+    #expect(store.menuBarIncomingCount == store.pendingCount + 2)
+    #expect(MenuBarImageState(store: store, scale: 2).reviews == store.menuBarIncomingCount)
+    #expect(store.menuBarSummary.hasSuffix("\nDeployments awaiting your approval: 2"))
+    // Local Pending applies to pull requests only; approvals keep counting.
+    let review = try #require(store.activeIncoming.first { $0.incomingStatus?.needsReview == true })
+    store.setPending(true, for: review)
+    #expect(store.menuBarIncomingCount == store.pendingCount + 2)
+    store.save(RepositoryScope(organization: "example-org", mode: .selected, includedRepositories: ["sample-web"]))
+    #expect(store.deployments.map(\.repository) == ["sample-web"])
+    store.save(RepositoryScope(organization: "example-org", mode: .selected, includedRepositories: ["sample-docs"]))
+    #expect(store.deploymentCount == 0)
+    #expect(!store.menuBarSummary.contains("Deployments awaiting"))
+}
+
 @Test func pullRequestInboxURLPointsAtGitHub() {
     let url = AppStore.pullRequestInboxURL
     #expect(url.scheme == "https")
