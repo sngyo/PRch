@@ -11,6 +11,12 @@ struct Connection<Node: Decodable & Sendable>: Decodable, Sendable {
     var values: [Node] { nodes.compactMap { $0 } }
 }
 
+/// The first page of a connection whose further pages are not followed.
+struct Nodes<Node: Decodable & Sendable>: Decodable, Sendable {
+    var nodes: [Node?]
+    var values: [Node] { nodes.compactMap { $0 } }
+}
+
 struct Actor: Decodable, Sendable {
     var __typename: String?
     var login: String?

@@ -180,15 +180,40 @@ public struct PullRequest: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A workflow run waiting for the viewer to approve its deployment to a protected
+/// environment. One run that waits on several environments appears once per environment.
+public struct PendingDeployment: Identifiable, Equatable, Sendable {
+    public var runID: Int
+    public var runNumber: Int
+    public var workflow: String
+    public var title: String
+    public var environment: String
+    public var url: URL
+    public var repository: String
+    public var repositoryOwner: String
+    public var isPrivate: Bool
+    public var waitingSince: Date
+    public var id: String { "\(repositoryFullName.lowercased())#\(runID):\(environment.lowercased())" }
+    public var repositoryFullName: String { "\(repositoryOwner)/\(repository)" }
+    public init(runID: Int, runNumber: Int, workflow: String, title: String, environment: String, url: URL,
+                repository: String, repositoryOwner: String, isPrivate: Bool = false, waitingSince: Date) {
+        self.runID = runID; self.runNumber = runNumber; self.workflow = workflow; self.title = title
+        self.environment = environment; self.url = url; self.repository = repository
+        self.repositoryOwner = repositoryOwner; self.isPrivate = isPrivate; self.waitingSince = waitingSince
+    }
+}
+
 public struct ReviewSnapshot: Sendable {
     public var login: String
     public var avatarURL: URL?
     public var pullRequests: [PullRequest]
+    public var deployments: [PendingDeployment]
     public var fetchedAt: Date
     public var warnings: [ReviewWarning]
-    public init(login: String, pullRequests: [PullRequest], fetchedAt: Date = Date(), warnings: [ReviewWarning] = [], avatarURL: URL? = nil) {
+    public init(login: String, pullRequests: [PullRequest], fetchedAt: Date = Date(), warnings: [ReviewWarning] = [], avatarURL: URL? = nil,
+                deployments: [PendingDeployment] = []) {
         self.login = login; self.pullRequests = pullRequests; self.fetchedAt = fetchedAt; self.warnings = warnings
-        self.avatarURL = avatarURL
+        self.avatarURL = avatarURL; self.deployments = deployments
     }
 }
 
@@ -203,7 +228,7 @@ public struct ReviewWarning: Equatable, Sendable {
 
 public enum ReviewError: String, CaseIterable, Error, LocalizedError, Equatable, Sendable {
     case invalidOrganization, organizationUnavailable, cliMissing, authentication, network, rateLimited
-    case api, invalidResponse, timedOut, tooManyResults
+    case api, invalidResponse, timedOut, tooManyResults, deploymentsUnavailable, deploymentsOutdated
 
     public var errorDescription: String? {
         switch self {
@@ -217,6 +242,8 @@ public enum ReviewError: String, CaseIterable, Error, LocalizedError, Equatable,
         case .invalidResponse: "Could not read the GitHub response. Please try again."
         case .timedOut: "The connection to GitHub timed out. Please try again."
         case .tooManyResults: "Search exceeds GitHub’s 1,000-result limit. Only the latest 1,000 results per query are shown."
+        case .deploymentsUnavailable: "Could not check deployments awaiting your approval. Check that GitHub CLI can read Actions, environments, and deployments."
+        case .deploymentsOutdated: "Could not refresh the list of protected environments. Approvals in newly protected environments may be missing."
         }
     }
 }

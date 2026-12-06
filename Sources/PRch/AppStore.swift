@@ -50,6 +50,8 @@ final class AppStore: ObservableObject {
             } else {
                 pollingTask?.cancel()
                 nextRefreshAt = nil
+                // An environment listing may still be paging through a large organization.
+                Task { [service] in await service.cancelBackgroundWork() }
             }
         }
     }
@@ -124,12 +126,17 @@ final class AppStore: ObservableObject {
     var pendingIncoming: [PullRequest] { pullRequestLists.pendingIncoming }
     var activeOutgoing: [PullRequest] { pullRequestLists.activeOutgoing }
     var pendingOutgoing: [PullRequest] { pullRequestLists.pendingOutgoing }
+    /// Runs waiting for this account's approval, newest first across organizations.
+    private(set) var deployments: [PendingDeployment] = []
 
     // These partitions and local markers depend on fetched PRs and this account's saved IDs.
     // Reuse them across tab switches, hover updates and unrelated preferences.
     private func rebuildPullRequestLists() {
         pullRequestLists = PullRequestLists(snapshot: snapshot, pendingIDsByAccount: pendingPRIDsByAccount,
                                            starredIDsByAccount: starredPRIDsByAccount)
+        deployments = (snapshot?.deployments ?? []).sorted {
+            $0.waitingSince == $1.waitingSince ? $0.id < $1.id : $0.waitingSince > $1.waitingSince
+        }
     }
 
     func outgoingStatus(for pr: PullRequest) -> ReviewStatus {
@@ -244,6 +251,9 @@ final class AppStore: ObservableObject {
     var changesRequestedCount: Int { activeOutgoing.filter { $0.outgoingStatus == .changes }.count }
     var approvedCount: Int { activeOutgoing.filter { outgoingStatus(for: $0) == .approved }.count }
     var menuBarOutgoingCount: Int { changesRequestedCount + (menuBarIncludesApproved ? approvedCount : 0) }
+    var deploymentCount: Int { snapshot?.deployments.count ?? 0 }
+    /// ↓ counts everything waiting on this account: reviews and deployment approvals.
+    var menuBarIncomingCount: Int { pendingCount + deploymentCount }
     var menuBarSummary: String {
         if !autoRefreshEnabled { return l10n.text("common.appMessage", l10n.text("autoRefresh.paused")) }
         if let error { return l10n.text("common.appMessage", error) }
@@ -252,7 +262,11 @@ final class AppStore: ObservableObject {
         let summary = menuBarIncludesApproved
             ? l10n.text("menu.summaryIncludingApproved", pendingCount, changesRequestedCount, approvedCount, organizations)
             : l10n.text("menu.summary", pendingCount, changesRequestedCount, organizations)
-        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount)
+        let deployments = deploymentCount > 0 ? "\n" + l10n.text("menu.summaryDeployments", deploymentCount) : ""
+        // ↓ silently drops approvals that could not be checked, so say so here.
+        let unchecked = (snapshot?.warnings ?? []).filter { [.deploymentsUnavailable, .deploymentsOutdated].contains($0.reason) }
+            .map { "\n" + l10n.warning($0) }.joined()
+        return summary + " · " + l10n.text("activity.unreadCount", unreadActivityCount) + deployments + unchecked
     }
     var hasStaleData: Bool { error != nil && snapshot != nil }
     /// Panel status; a pause outranks an error because no retry is running.
@@ -279,8 +293,11 @@ final class AppStore: ObservableObject {
 
     func refresh() {
         guard !isDemo else {
-            acceptSnapshot(ReviewSnapshot(login: "you", pullRequests: DemoData.snapshot.pullRequests.filter {
+            let demo = DemoData.snapshot
+            acceptSnapshot(ReviewSnapshot(login: "you", pullRequests: demo.pullRequests.filter {
                 pr in scopes.contains { $0.contains(owner: pr.repositoryOwner, name: pr.repository) }
+            }, deployments: demo.deployments.filter { deployment in
+                scopes.contains { $0.contains(owner: deployment.repositoryOwner, name: deployment.repository) }
             }))
             return
         }
@@ -293,22 +310,25 @@ final class AppStore: ObservableObject {
         let requestedScopes = scopes
         isRefreshing = true
         refreshTask = Task { [weak self, service] in
-            do {
-                let result = try await service.fetch(scopes: requestedScopes)
-                guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            let outcome: Result<ReviewSnapshot, any Error>
+            do { outcome = .success(try await service.fetch(scopes: requestedScopes)) }
+            catch { outcome = .failure(error) }
+            // While paused, the refresh button fetches once: stop any environment listing that
+            // refresh started in the background.
+            if self?.autoRefreshEnabled != true { await service.cancelBackgroundWork() }
+            guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            switch outcome {
+            case .success(let result):
                 self.acceptSnapshot(result)
                 self.failureCount = 0
                 self.failure = nil
-                self.isRefreshing = false
-                self.scheduleNextRefresh()
-            } catch {
-                guard !Task.isCancelled, let self, self.refreshID == id else { return }
+            case .failure(let error):
                 let failure = (error as? ReviewError) ?? .api
                 self.failureCount = self.failure == failure ? min(self.failureCount + 1, 4) : 1
                 self.failure = failure
-                self.isRefreshing = false
-                self.scheduleNextRefresh()
             }
+            self.isRefreshing = false
+            self.scheduleNextRefresh()
         }
     }
 

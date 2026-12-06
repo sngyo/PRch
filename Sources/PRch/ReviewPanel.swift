@@ -50,6 +50,23 @@ struct ReviewPanel: View {
             (query.isEmpty || "\(pr.title) \(pr.number) \(pr.repositoryFullName) \(pr.author)".localizedCaseInsensitiveContains(query))
         }
     }
+    private func repositoryName(_ deployment: PendingDeployment) -> String {
+        store.scopes.count > 1 ? deployment.repositoryFullName : deployment.repository
+    }
+    /// Approvals belong to Review requests and always need action: they follow the search
+    /// and repository picker, count as needing review, and hide under Reviewed.
+    private func deployments(for tab: String, filter: String, repository: String) -> [PendingDeployment] {
+        guard tab == "incoming", filter != "done" else { return [] }
+        return store.deployments.filter { deployment in
+            (repository == "all" || repositoryName(deployment) == repository) &&
+            (query.isEmpty || "\(deployment.workflow) \(deployment.environment) \(deployment.title) \(deployment.runNumber) \(deployment.repositoryFullName)"
+                .localizedCaseInsensitiveContains(query))
+        }
+    }
+    /// Approvals carry no new/updated activity, so the activity-only view leaves them out.
+    private var visibleDeployments: [PendingDeployment] {
+        activityOnly ? [] : deployments(for: tab, filter: filter, repository: selectedRepository)
+    }
     private func status(for pr: PullRequest, tab: String) -> ReviewStatus? {
         tab == "incoming" ? pr.incomingStatus : store.outgoingStatus(for: pr)
     }
@@ -71,15 +88,23 @@ struct ReviewPanel: View {
                 : (status == .required ? "waiting" : status.rawValue)
             counts[key, default: 0] += 1
         }
+        let approvals = deployments(for: tab, filter: "all", repository: selectedRepository).count
+        counts["all", default: 0] += approvals
+        if tab == "incoming" { counts["pending", default: 0] += approvals }
         return counts
     }
     private func tabCount(_ id: String) -> Int {
         let prs = id == "incoming" ? store.activeIncoming : store.activeOutgoing
         // Switching tabs resets the repository picker, but keeps the search query.
-        return search(prs, repository: id == tab ? selectedRepository : "all")
+        let repository = id == tab ? selectedRepository : "all"
+        return search(prs, repository: repository)
             .filter { matches($0, filter: selectedFilter(for: id), tab: id) }.count
+            + deployments(for: id, filter: selectedFilter(for: id), repository: repository).count
     }
-    private var repositoryNames: [String] { Set(source.map(repositoryName)).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+    private var repositoryNames: [String] {
+        let approvals = tab == "incoming" ? store.deployments.map(repositoryName) : []
+        return Set(source.map(repositoryName) + approvals).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
     private enum ListSection: String { case starred, regular, pending }
 
     private func groups(for prs: [PullRequest], section: ListSection) -> [(id: String, repositoryID: String, name: String, prs: [PullRequest])] {
@@ -108,7 +133,7 @@ struct ReviewPanel: View {
     }
 
     private var keyboardItems: [PanelListItem] {
-        var items: [PanelListItem] = []
+        var items: [PanelListItem] = visibleDeployments.map { .deployment($0.id) }
         func append(_ prs: [PullRequest], section: ListSection) {
             for group in groups(for: prs, section: section) {
                 items.append(.repository(group: group.id, repository: group.repositoryID))
@@ -164,12 +189,17 @@ struct ReviewPanel: View {
             case .repository(_, let repository): store.toggleRepository(repository)
             case .pending: togglePendingSection()
             case .pullRequest(let id): detail = (filteredPRs + pendingPRs).first { $0.id == id }
+            case .deployment(let id): openDeployment(id)
             }
         case .back: detail = nil
         case .star: if let detail { store.setStarred(!store.isStarred(detail), for: detail) }
         case .pending: if let detail { store.setPending(!store.isPending(detail), for: detail) }
         case .open: if let detail { store.open(detail.url) }
         }
+    }
+
+    private func openDeployment(_ id: String) {
+        if let deployment = visibleDeployments.first(where: { $0.id == id }) { store.open(deployment.url) }
     }
 
     private func copy(_ pr: PullRequest) {
@@ -252,6 +282,12 @@ struct ReviewPanel: View {
         switch action {
         case .copy:
             guard !event.isARepeat else { return true }
+            if navigation.section == .list, case .deployment(let id)? = selection,
+               let deployment = visibleDeployments.first(where: { $0.id == id }) {
+                // An approval has no repo#number reference; its run URL is what gets shared.
+                if RunURL.copy(deployment) { copyRequest = PRCopyRequest(prID: deployment.id) }
+                return true
+            }
             guard navigation.section == .list, case .pullRequest(let id)? = selection,
                   keyboardItems.contains(.pullRequest(id)),
                   let pr = (filteredPRs + pendingPRs).first(where: { $0.id == id }) else { return false }
@@ -294,6 +330,10 @@ struct ReviewPanel: View {
                     self.selection = header
                     store.toggleRepository(repository)
                 }
+            case .deployment(let id):
+                // Approvals have no details panel. Only Open goes to GitHub, so moving
+                // Forward through the list never opens a browser by surprise.
+                if action == .open { openDeployment(id) }
             }
         case .cancel: break
         }
@@ -346,6 +386,7 @@ struct ReviewPanel: View {
         let counts = filterCounts(for: searched)
         let filtered = filteredPRs
         let pending = pendingPRs
+        let approvals = visibleDeployments
         return VStack(spacing: 0) {
             header
             HStack(spacing: 12) {
@@ -375,10 +416,12 @@ struct ReviewPanel: View {
                 }.font(.system(size: 12)).foregroundStyle(Palette.amber).padding(10)
                     .background(Palette.amber.opacity(0.08))
             }
-            if let warning = store.snapshot?.warnings.first {
-                Text(l10n.warning(warning)).font(.system(size: 12)).foregroundStyle(Palette.amber).padding(8)
+            // Show every warning: a truncated search must not hide a failed approval check.
+            if let warnings = store.snapshot?.warnings, !warnings.isEmpty {
+                Text(warnings.map(l10n.warning).joined(separator: "\n"))
+                    .font(.system(size: 12)).foregroundStyle(Palette.amber).padding(8)
             }
-            list(filtered: filtered, pending: pending)
+            list(filtered: filtered, pending: pending, deployments: approvals)
             footer
         }
     }
@@ -567,12 +610,12 @@ struct ReviewPanel: View {
             .keyboardHint(.filter(id))
     }
 
-    private func list(filtered: [PullRequest], pending: [PullRequest]) -> some View {
+    private func list(filtered: [PullRequest], pending: [PullRequest], deployments: [PendingDeployment]) -> some View {
         let starred = filtered.filter { store.isStarred($0) }
         let regular = filtered.filter { !store.isStarred($0) }
         return ScrollViewReader { proxy in
             ScrollView {
-                if filtered.isEmpty && pending.isEmpty {
+                if filtered.isEmpty && pending.isEmpty && deployments.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: store.isRefreshing ? "arrow.clockwise" : "tray").font(.system(size: 25)).foregroundStyle(Palette.green)
                         Text(store.snapshot == nil && store.isRefreshing ? l10n.text("connection.loading") : store.showsNotLoadedMessage ? l10n.text("connection.empty") : l10n.text("list.noMatch")).font(.system(size: 14, weight: .medium))
@@ -584,6 +627,27 @@ struct ReviewPanel: View {
                     }.frame(maxWidth: .infinity).padding(.top, 80)
                 } else {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        if !deployments.isEmpty {
+                            HStack(spacing: 6) {
+                                Label(l10n.text("deployments.title"), systemImage: "checkmark.shield")
+                                Text("\(deployments.count)").monospacedDigit()
+                                Spacer()
+                            }.font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.amber)
+                                .padding(.horizontal, 9).padding(.vertical, 8)
+                                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                                .help(l10n.text("deployments.help"))
+                            ForEach(deployments) { deployment in
+                                let item = PanelListItem.deployment(deployment.id)
+                                DeploymentRow(deployment: deployment, repositoryName: repositoryName(deployment),
+                                              open: { store.open(deployment.url) }, select: { selectListItem(item) },
+                                              copyRequest: copyRequest?.prID == deployment.id ? copyRequest?.id : nil)
+                                    .id(item)
+                                    .overlay { selectionOutline(navigation.section == .list && selection == item) }
+                                    .accessibilityAddTraits(navigation.section == .list && selection == item ? .isSelected : [])
+                                    .keyboardHint(.item(item))
+                            }
+                            if !filtered.isEmpty || !pending.isEmpty { Divider().padding(.vertical, 8).padding(.horizontal, 9) }
+                        }
                         if !starred.isEmpty {
                             HStack(spacing: 6) {
                                 Label(l10n.text("starred.title"), systemImage: "star.fill")

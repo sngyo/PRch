@@ -3,9 +3,13 @@ import Foundation
 public protocol ReviewService: Sendable {
     func fetch(scope: RepositoryScope) async throws -> ReviewSnapshot
     func repositories(organization: String) async throws -> [Repository]
+    /// Stops work a refresh started in the background, so nothing contacts GitHub on its own.
+    func cancelBackgroundWork() async
 }
 
 public extension ReviewService {
+    func cancelBackgroundWork() async {}
+
     /// Publish only a complete refresh. A failing organization must not silently
     /// disappear from aggregate counts or make stale data appear current.
     func fetch(scopes: [RepositoryScope]) async throws -> ReviewSnapshot {
@@ -15,6 +19,7 @@ public extension ReviewService {
         }
         var merged: ReviewSnapshot?
         var seen = Set<String>()
+        var seenDeployments = Set<String>()
         for scope in scopes {
             try Task.checkCancellation()
             // Empty groups contribute no PRs; one identity request is still useful
@@ -30,6 +35,9 @@ public extension ReviewService {
             merged?.pullRequests += result.pullRequests.filter {
                 scope.contains(owner: $0.repositoryOwner, name: $0.repository) && seen.insert($0.id).inserted
             }
+            merged?.deployments += result.deployments.filter {
+                scope.contains(owner: $0.repositoryOwner, name: $0.repository) && seenDeployments.insert($0.id).inserted
+            }
             merged?.warnings += result.warnings.map { ReviewWarning(reason: $0.reason, organization: scope.organization) }
         }
         guard var snapshot = merged else { throw ReviewError.invalidResponse }
@@ -40,7 +48,12 @@ public extension ReviewService {
 
 public struct GitHubService: ReviewService {
     private let transport: any GitHubTransport
-    public init(transport: any GitHubTransport = GitHubCLITransport()) { self.transport = transport }
+    let deploymentState = DeploymentCheckState()
+    let clock: @Sendable () -> Date
+    public init(transport: any GitHubTransport = GitHubCLITransport(), clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.transport = transport
+        self.clock = clock
+    }
 
     public func fetch(scope: RepositoryScope) async throws -> ReviewSnapshot {
         guard scope.isValid else { throw ReviewError.invalidOrganization }
@@ -53,6 +66,8 @@ public struct GitHubService: ReviewService {
         if scope.isEmptySelection {
             return ReviewSnapshot(login: login, pullRequests: [], avatarURL: avatarURL)
         }
+        // Runs beside the searches; environment listings are built in the background.
+        async let approvals = deploymentCheck(scope: scope, login: login)
         let base = "is:pr is:open archived:false org:\(scope.organization) sort:updated-desc"
         async let requested = search("\(base) user-review-requested:\(login)")
         async let reviewed = search("\(base) reviewed-by:\(login)")
@@ -73,8 +88,11 @@ public struct GitHubService: ReviewService {
             result.append(ReviewClassifier.map(pr, viewer: login, directlyRequested: requestedIDs.contains(pr.id)))
         }
         let truncated = requests.truncated || reviews.truncated || own.truncated
-        return ReviewSnapshot(login: login, pullRequests: result,
-                              warnings: truncated ? [ReviewWarning(reason: .tooManyResults)] : [], avatarURL: avatarURL)
+        let check = await approvals
+        try Task.checkCancellation()
+        let warnings = (truncated ? [ReviewWarning(reason: .tooManyResults)] : []) + [check.warning].compactMap { $0 }
+        return ReviewSnapshot(login: login, pullRequests: result, warnings: warnings, avatarURL: avatarURL,
+                              deployments: check.deployments)
     }
 
     public func repositories(organization: String) async throws -> [Repository] {
@@ -135,8 +153,13 @@ public struct GitHubService: ReviewService {
         }
     }
 
-    private func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String]) async throws -> T {
-        let bytes = try await transport.request(query: query, variables: variables)
+    /// `allowingNotFound` accepts data whose only errors are NOT_FOUND: lookups by name or ID
+    /// then return null for the missing items instead of failing as a whole.
+    func execute<T: Decodable & Sendable>(_ query: String, _ variables: [String: String],
+                                          allowingNotFound: Bool = false) async throws -> T {
+        let bytes = allowingNotFound
+            ? try await transport.requestAllowingPartialErrors(query: query, variables: variables)
+            : try await transport.request(query: query, variables: variables)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let envelope: Envelope<T>
@@ -144,6 +167,7 @@ public struct GitHubService: ReviewService {
         catch { throw ReviewError.invalidResponse }
         if let errors = envelope.errors, !errors.isEmpty {
             if errors.contains(where: { $0.type == "RATE_LIMITED" }) { throw ReviewError.rateLimited }
+            if allowingNotFound, errors.allSatisfy({ $0.type == "NOT_FOUND" }), let data = envelope.data { return data }
             if errors.contains(where: { $0.type == "NOT_FOUND" }) { throw ReviewError.organizationUnavailable }
             throw ReviewError.api
         }

@@ -258,3 +258,15 @@ private final class FakeHotKey: PanelHotKeyRegistering {
     #expect(pasteboard.string(forType: .string) == "sample-web#42")
     #expect(PRCopyRequest(prID: "copy") != PRCopyRequest(prID: "copy"))
 }
+
+@Test func copyingADeploymentWritesItsRunURLToThePasteboard() {
+    let deployment = PendingDeployment(runID: 7, runNumber: 7, workflow: "Release", title: "Example release",
+                                       environment: "production",
+                                       url: URL(string: "https://github.com/example-org/sample-api/actions/runs/7")!,
+                                       repository: "sample-api", repositoryOwner: "example-org", waitingSince: .now)
+    let pasteboard = NSPasteboard(name: NSPasteboard.Name("dev.prch.tests.\(UUID().uuidString)"))
+    defer { pasteboard.releaseGlobally() }
+    pasteboard.setString("previous", forType: .string)
+    #expect(RunURL.copy(deployment, to: pasteboard))
+    #expect(pasteboard.string(forType: .string) == "https://github.com/example-org/sample-api/actions/runs/7")
+}

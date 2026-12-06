@@ -47,6 +47,8 @@ enum PanelListItem: Hashable {
     case repository(group: String, repository: String)
     case pullRequest(String)
     case pending
+    /// A run waiting for approval; opening it goes to GitHub, where it is approved.
+    case deployment(String)
 
     static func moved(from selection: Self?, in items: [Self], forward: Bool) -> Self? {
         guard !items.isEmpty else { return nil }
