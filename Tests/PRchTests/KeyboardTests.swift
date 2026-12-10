@@ -171,9 +171,9 @@ private final class FakeHotKey: PanelHotKeyRegistering {
 }
 
 @Test @MainActor func shortcutRecordingPersistsOnlySuccessfulChangesAndRestoresOnCancel() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { defaults.removeTestDomain(suite) }
     let registrar = FakeHotKey()
     let settings = KeyboardSettings(defaults: defaults, hotKey: registrar)
     var activations = 0
@@ -210,9 +210,9 @@ private final class FakeHotKey: PanelHotKeyRegistering {
 }
 
 @Test @MainActor func shortcutStartupConflictAndMalformedPreferencesAreRecoverable() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    defer { defaults.removeTestDomain(suite) }
     let shortcut = PanelShortcut(keyCode: 35, modifiers: [.command, .shift], keyLabel: "P")
     defaults.set(try JSONEncoder().encode(shortcut), forKey: "panelShortcut")
     let registrar = FakeHotKey()

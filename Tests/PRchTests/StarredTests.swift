@@ -4,9 +4,9 @@ import ReviewCore
 @testable import PRch
 
 @Test @MainActor func starsLeaveReviewCountsActivityAndSnapshotsUnchanged() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false, demoActivity: true)
     let incoming = try #require(store.activeIncoming.first { store.activity(for: $0) != nil })
     let outgoing = try #require(store.activeOutgoing.first { $0.outgoingStatus == .changes })
@@ -40,9 +40,9 @@ import ReviewCore
 }
 
 @Test @MainActor func starsPersistAcrossRefreshRestartAndScopeChanges() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let incoming = try #require(store.activeIncoming.first { $0.repository == "sample-web" })
     let outgoing = try #require(store.activeOutgoing.first { $0.repository == "sample-api" })
@@ -68,9 +68,9 @@ import ReviewCore
 }
 
 @Test @MainActor func pendingKeepsStarsWithoutReturningPRsToActiveLists() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let incoming = try #require(store.activeIncoming.first { $0.incomingStatus?.needsReview == true })
     let outgoing = try #require(store.activeOutgoing.first { $0.outgoingStatus == .changes })
@@ -114,9 +114,9 @@ private actor StarredService: ReviewService {
 }
 
 @Test @MainActor func starsFollowAccountAndPRIdentityAndOnlyShowCurrentPRs() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = StarredService()
     let store = AppStore(service: service, preferences: preferences, startsPolling: false)
     let pr = try #require(DemoData.snapshot.pullRequests.first)

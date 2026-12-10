@@ -89,9 +89,9 @@ private func refreshPreferences(_ suite: String) throws -> UserDefaults {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func pollingRecoversAutomaticallyAndKeepsStaleDataUntilSuccess() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     await service.waitForFetch(1)
@@ -125,9 +125,9 @@ func pollingRecoversAutomaticallyAndKeepsStaleDataUntilSuccess() async throws {
 
 @Test(.timeLimit(.minutes(1)), arguments: [ReviewError.network, .timedOut]) @MainActor
 func transientFailuresRetryWithinOneMinute(failure: ReviewError) async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     preferences.set(300, forKey: "refreshInterval")
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
@@ -151,9 +151,9 @@ func transientFailuresRetryWithinOneMinute(failure: ReviewError) async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func manualRefreshReplacesLongBackoffWithNormalPolling() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     for (index, delay) in [240.0, 480, 960, 1_800].enumerated() {
@@ -181,9 +181,9 @@ func manualRefreshReplacesLongBackoffWithNormalPolling() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func pollingWaitsForCompletionAndReschedulesIntervalChanges() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     await service.waitForFetch(1)
@@ -207,9 +207,9 @@ func pollingWaitsForCompletionAndReschedulesIntervalChanges() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func supersededAndUnexpectedCancellationDoNotStopPolling() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     await service.waitForFetch(1)
@@ -235,9 +235,9 @@ func supersededAndUnexpectedCancellationDoNotStopPolling() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func turningAutoRefreshOffCancelsPollingAndRetries() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     await service.waitForFetch(1)
@@ -263,9 +263,9 @@ func turningAutoRefreshOffCancelsPollingAndRetries() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func turningAutoRefreshOffDuringFetchSchedulesNothingAfterIt() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
     await service.waitForFetch(1)
@@ -279,9 +279,9 @@ func turningAutoRefreshOffDuringFetchSchedulesNothingAfterIt() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func manualRefreshWhileOffFetchesOnceWithoutScheduling() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     preferences.set(false, forKey: "autoRefreshEnabled")
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
@@ -299,9 +299,9 @@ func manualRefreshWhileOffFetchesOnceWithoutScheduling() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func turningAutoRefreshOnFetchesImmediatelyAndResumesPolling() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     preferences.set(false, forKey: "autoRefreshEnabled")
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
@@ -320,9 +320,9 @@ func turningAutoRefreshOnFetchesImmediatelyAndResumesPolling() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func pausedMenuBarHidesCountsAndErrors() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     preferences.set("en", forKey: "language")
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
@@ -338,9 +338,9 @@ func pausedMenuBarHidesCountsAndErrors() async throws {
 
 @Test(.timeLimit(.minutes(1))) @MainActor
 func pausedPanelStatusDoesNotLookLikeAFailureOrEmptyResult() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try refreshPreferences(suite)
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     preferences.set(false, forKey: "autoRefreshEnabled")
     let service = ControlledRefreshService(), clock = RefreshTestClock()
     let store = AppStore(service: service, preferences: preferences, refreshTiming: clock.timing)
