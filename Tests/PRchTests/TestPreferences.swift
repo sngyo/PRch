@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 /// A preferences domain for one test: a plist in its own temporary directory. A named domain
 /// would live in ~/Library/Preferences, where removing it leaves an empty plist behind; the
@@ -14,7 +15,13 @@ extension UserDefaults {
     /// not recreate a deleted directory, so the test leaves nothing behind.
     func removeTestDomain(_ suite: String) {
         let directory = URL(filePath: suite).deletingLastPathComponent()
-        precondition(directory.lastPathComponent.hasPrefix("dev.prch.tests."), "Not a test domain: \(suite)")
+        // Delete only a directory made by testPreferencesSuite(); fail just this test otherwise.
+        guard directory.lastPathComponent.hasPrefix("dev.prch.tests."),
+              directory.deletingLastPathComponent().standardizedFileURL.path
+                == URL.temporaryDirectory.standardizedFileURL.path else {
+            Issue.record("Not a test preferences domain: \(suite)")
+            return
+        }
         removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
     }
