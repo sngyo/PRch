@@ -78,9 +78,9 @@ private actor FailingLocalizationService: ReviewService {
 }
 
 @Test @MainActor func languagePersistsAndRetranslatesExistingErrorsWithoutRefetching() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = FailingLocalizationService()
     let store = AppStore(service: service, preferences: preferences, startsPolling: false)
     #expect(store.language == .system)

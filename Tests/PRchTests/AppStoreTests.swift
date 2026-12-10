@@ -15,9 +15,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func repositorySelectionSurvivesRestart() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let first = AppStore(service: StubService(), preferences: preferences, startsPolling: false)
     let selection = RepositoryScope(organization: "example-org", mode: .selected, excludedRepositories: ["legacy"], includeUnspecifiedRepositories: true)
     first.save(selection)
@@ -27,9 +27,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func demoDoesNotOverwriteRealScope() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let real = RepositoryScope(organization: "real-example", mode: .selected, includedRepositories: ["selected"])
     preferences.set(try JSONEncoder().encode(real), forKey: "scope")
     let demo = AppStore(service: StubService(), isDemo: true, preferences: preferences)
@@ -41,9 +41,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func menuBarPreferenceDefaultsAndSurvivesRestart() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(service: StubService(), preferences: preferences, startsPolling: false)
     #expect(store.menuBarStyle == .separateCounts)
     #expect(!store.menuBarIncludesApproved)
@@ -60,9 +60,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func menuBarApprovedCountsFollowDisplayStatusPendingAndScope() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     store.language = .english
     let initial = MenuBarImageState(store: store, scale: 2)
@@ -107,9 +107,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func singleApprovalPreferenceAppliesImmediatelyAndSurvivesRestart() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let pr = try #require(store.outgoing.first { $0.outgoingStatus == .waiting })
     let snapshot = try #require(store.snapshot)
@@ -142,9 +142,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func legacyScopeMigratesToIndependentOrganizations() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let legacy = RepositoryScope(organization: "example-org", mode: .selected,
                                  excludedRepositories: ["app"], includeUnspecifiedRepositories: true)
     preferences.set(try JSONEncoder().encode(legacy), forKey: "scope")
@@ -161,9 +161,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func pendingExcludesBothTabsFromCountsAndCanBeRestored() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let pr = try #require(store.outgoing.first { $0.outgoingStatus == .changes })
     let incomingCount = store.pendingCount
@@ -193,9 +193,9 @@ private struct StubService: ReviewService {
 }
 
 @Test @MainActor func pendingPersistsAcrossRefreshRestartAndRepositorySelection() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let pr = try #require(store.outgoing.first)
     store.setPending(true, for: pr)
@@ -222,9 +222,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func pendingIsAccountScopedAndUsesPRIdentity() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = PendingService()
     let store = AppStore(service: service, preferences: preferences, startsPolling: false)
     store.save(RepositoryScope(organization: "example-org"))
@@ -264,9 +264,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func changingScopeImmediatelyClearsAllCachedLists() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(service: PendingService(), preferences: preferences, startsPolling: false)
     store.save(RepositoryScope(organization: "example-org"))
     for await refreshing in store.$isRefreshing.values { if !refreshing { break } }
@@ -285,9 +285,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func menuBarImageCacheTracksCountsStylesAndScale() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let initial = MenuBarImageState(store: store, scale: 2)
     store.showSettings = true
@@ -309,9 +309,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func repositoryCollapsePersistsWithoutChangingCountsOrPendingState() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let pr = try #require(store.incoming.first)
     let incomingIDs = store.activeIncoming.map(\.id)
@@ -332,9 +332,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func repositoryReorderingMovesBothWaysAndSurvivesRestart() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let api = "example-org/sample-api", docs = "example-org/sample-docs", web = "example-org/sample-web"
     let ids = [web, api, docs, api.uppercased()]
@@ -354,9 +354,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func repositoryLayoutRetainsHiddenRepositoriesAndAppendsNewOnes() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     let api = "example-org/sample-api", docs = "example-org/sample-docs", web = "example-org/sample-web"
     store.moveRepository(web, to: api)
@@ -373,9 +373,9 @@ private actor PendingService: ReviewService {
 }
 
 @Test @MainActor func deploymentApprovalsCountTowardIncomingAndFollowScope() throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let store = AppStore(isDemo: true, preferences: preferences, startsPolling: false)
     store.language = .english
     #expect(store.deploymentCount == 2)
@@ -402,9 +402,9 @@ private actor CancelCountingService: ReviewService {
 }
 
 @Test @MainActor func pausedRefreshStopsBackgroundWorkItStarted() async throws {
-    let suite = "dev.prch.tests.\(UUID().uuidString)"
+    let suite = try testPreferencesSuite()
     let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    defer { preferences.removeTestDomain(suite) }
     let service = CancelCountingService()
     let store = AppStore(service: service, preferences: preferences, startsPolling: false)
     store.save(RepositoryScope(organization: "example-org"))
